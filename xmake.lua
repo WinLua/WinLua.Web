@@ -63,3 +63,36 @@ task("w10")
         os.execv(os.programfile(),{"lua",path.join(root,"release/w10.lua"),root,out},{curdir=root})
     end)
 task_end()
+
+target("inference_api")
+    set_kind("phony")
+    set_default(false)
+    on_run(function()
+        local option = import("core.base.option")
+        local args = {"bootstrap.lua", "examples/openai/server.lua"}
+        table.join2(args, option.get("arguments") or {})
+        os.execv(assert(os.getenv("WEB_THLUA"), "Set WEB_THLUA to the Torch-N executable"),
+            args, {curdir = os.projectdir()})
+    end)
+target_end()
+
+task("opencode-check")
+    set_menu {
+        usage = "xmake opencode-check [--tools] [--readme=FILE] [--report=FILE]",
+        description = "Run isolated OpenCode against the local Torch-N inference API",
+        options = {
+            {nil, "tools", "k", nil, "Verify a real README read tool call"},
+            {nil, "readme", "kv", nil, "Copy a real README into the disposable tool fixture"},
+            {nil, "report", "kv", nil, "Write timings and observed results to JSON"}
+        }
+    }
+    on_run(function()
+        local option = import("core.base.option")
+        local args = {"tests/opencode.py", option.get("tools") and "tools" or "streaming"}
+        if option.get("readme") then table.join2(args, {"--readme", path.absolute(option.get("readme"))}) end
+        if option.get("report") then table.join2(args, {"--report", path.absolute(option.get("report"))}) end
+        os.vrunv(os.getenv("WEB_TEST_PYTHON") or "python3", args, {
+            curdir = os.projectdir(), envs = {XM = os.programfile()}
+        })
+    end)
+task_end()

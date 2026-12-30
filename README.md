@@ -117,6 +117,9 @@ saved conversations, streamed replies, cancellation and concurrent users.
 The core framework must also serve a simple site on a machine with no model,
 GPU or inference library installed.
 
+The [OpenCode example](docs/OPENCODE.md) uses the same framework and Torch-N
+generation scheduler through a local OpenAI-compatible API.
+
 WinLua.Web is an independent implementation. [Sailor](https://github.com/sailorproject/sailor)
 and Lua Pages are design references. The framework has no OpenResty or Nginx
 prerequisite. Third-party components must pass the review in the
