@@ -96,7 +96,7 @@ starting point. Keep project-specific manifests here and put reusable
 generation and validation in WinLua tooling. Treat CBOM coverage as an
 explicit deliverable even where the generator accepts cryptographic assets.
 
-- [ ] **W10.1 · Inventory inputs.** Pin the toolchain and CycloneDX schema
+- [x] **W10.1 · Inventory inputs.** Pin the toolchain and CycloneDX schema
   version. Start with CycloneDX 1.6 JSON. Define profiles for the minimal
   framework, local SQLite and password build, and optional Torch-N example.
   Capture source revision, target, build options, artifact SHA-256 and
@@ -107,7 +107,7 @@ explicit deliverable even where the generator accepts cryptographic assets.
   transitive Lua modules, native libraries, static and vendored components,
   licenses, versions, hashes and dependency edges. Reconcile scanner gaps
   explicitly. Verify a minimal build excludes optional chat dependencies.
-- [ ] **W10.3 · Cryptographic inventory.** Test the existing generator with
+- [x] **W10.3 · Cryptographic inventory.** Test the existing generator with
   [CycloneDX CBOM](https://cyclonedx.org/capabilities/cbom/) fixtures. Extend
   the shared tools where required. Link cryptographic assets to implementing
   components and record usage, evidence and coverage limits. Include applicable
@@ -121,6 +121,15 @@ explicit deliverable even where the generator accepts cryptographic assets.
   Test missing assets, dangling references, a mismatched artifact and a
   synthetic secret marker. Reject invalid evidence. Publish both validated
   inventories beside their matching release artifact.
+
+**Local status** · [Run and evidence guide](docs/INVENTORIES.md).
+The macOS ARM64 samples passed offline schema and digest verification for
+all three pairs. The Web checks verified profile boundaries and the shared
+suite rejected missing assets, broken references, secrets and mismatches.
+WinLua.Build also exercised its own source artifact without a Web dependency.
+W10.2 remains open for transitive provenance and license reconciliation.
+W10.4 has a working local XMake task. Shared-tool integration and publication
+beside the final release artifacts are pending.
 
 **Done when** a clean sample build produces both validated inventories,
 the local password profile identifies its password library and algorithm,

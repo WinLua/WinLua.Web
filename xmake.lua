@@ -49,3 +49,17 @@ for name, script in pairs({
         end)
     target_end()
 end
+
+-- Local evidence only. Publishing and third-party redistribution are separate.
+task("w10")
+    set_menu {usage="xmake w10 --out=DIR", description="Build and verify three local CycloneDX inventory pairs",
+        options={{nil,"out","kv",nil,"New output directory"}}}
+    on_run(function()
+        local option=import("core.base.option")
+        local out=path.absolute(assert(option.get("out"),"Pass --out=DIR"))
+        assert(not os.exists(out),"Choose a new output directory")
+        local root=os.projectdir()
+        os.vrunv(os.programfile(),{"build","web_native"},{curdir=root})
+        os.execv(os.programfile(),{"lua",path.join(root,"release/w10.lua"),root,out},{curdir=root})
+    end)
+task_end()
