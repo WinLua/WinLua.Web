@@ -1,0 +1,114 @@
+# Running WinLua.Web locally
+
+[README](../README.md) · [Transport](TRANSPORT.md) · [Checks and timings](VALIDATION.md)
+
+## Prerequisites
+
+The core uses Lua 5.5.1, XMake, cqueues-n and lua-http. Start with the
+[transport dependencies](TRANSPORT.md). The tested cqueues-n revision is
+`f9a77ae817585e8176e0e8f1fc889dfd63d209c6`. Supply existing, ABI-compatible
+builds. The bootstrap reads these variables without installing anything.
+
+| Environment | Value |
+| --- | --- |
+| WEB_CQUEUES_ROOT | cqueues-n checkout containing src/lua and deps/lua-http |
+| WEB_CQUEUES_BUILD | Directory containing cq_native.so or cq_native.dll |
+| WEB_HTTP_ROOT | Optional override for the pinned lua-http checkout |
+| WEB_HTTP_ROCKS | Lua 5.5 tree with fifo, LPeg and lpeg_patterns under share or lib |
+| WEB_LUA | Lua 5.5.1 executable, defaults to lua |
+| WEB_LUA_INCLUDE | Lua C header directory for the optional native module |
+| WEB_SODIUM_PREFIX, WEB_SQLITE_PREFIX | Optional prefixes containing include and lib directories |
+| WEB_THLUA, TORCH_N_MODULES | Torch-N executable with libllama and its matching module tree |
+| WEB_GGUF | Local instruct GGUF with a supported chat template |
+
+Run commands from the repository root. For the minimal site, only the
+HTTP dependencies and XMake are needed.
+
+```sh
+xmake f -m release -y
+xmake run site 8080
+```
+
+Open http://127.0.0.1:8080/ or request `/stream` and `/health` concurrently.
+Port 0 chooses a free port. Use the exact printed origin. Each request has
+its own context. Register trusted assets as explicit byte strings with
+`app:asset`. Template inputs and resource paths belong to application code.
+
+## Chat
+
+Use one server process per SQLite database. The operator provisions accounts
+locally. Choose a private directory outside the public tree. The database
+contains readable transcripts. Passwords are hashed using libsodium Argon2id.
+For example, with zsh and a local SQLite library on the default linker path:
+
+```sh
+umask 077
+mkdir -p .local
+export WEB_LUA_INCLUDE="$(pkg-config --variable=includedir lua)"
+export WEB_SODIUM_PREFIX="$(pkg-config --variable=prefix libsodium)"
+xmake build web_native
+read -rs 'pw?Choose a password (12–256 UTF-8 bytes) '
+printf '%s\n' "$pw" | xmake run account .local/chat.db alice
+unset pw
+xmake run chat fake .local/chat.db 8080
+```
+
+The deterministic service echoes the turn number and prompt. To use the local
+model, stop that process first, set the three Torch-N variables in the table
+and run the following with the updated `develop/v0.9.0` runtime.
+
+```sh
+xmake run chat gguf .local/chat.db 8080
+```
+
+Both servers accept an extra final argument naming a stop file. Creating
+that file stops admission and drains the in-flight handlers. Restarting
+invalidates memory sessions. Reopen a conversation after signing back in.
+A pending reply left by a crash is marked interrupted. Crash recovery cannot
+recover partial text that had not yet been written to SQLite.
+
+Use HTTP only on a trusted loopback machine. The development cookie is
+HttpOnly and SameSite=Strict. Cookies are shared across ports on the same
+host. Do not share the browser profile with untrusted local services.
+No TLS proxy configuration or public deployment is provided.
+
+## Using the chat
+
+Choose Light, System or Dark at the top right. System follows the device
+setting. Only this preference is saved in browser local storage. The phone
+menu opens recent conversations. Selecting a starter fills the composer
+without sending. Enter submits, Shift+Enter inserts a line break, and Stop
+interrupts only the current response.
+
+## Application boundary
+
+[providers.lua](../examples/chat/providers.lua) selects the adapters.
+The supported names are `WEB_STORAGE=sqlite`, `WEB_SESSIONS=memory` and
+`WEB_IDENTITY=password`. Omit them for those defaults. Set
+`WEB_SESSION_TTL` in seconds (default 3600). Unknown providers fail before
+binding a socket. Inject adapter objects in Lua for contract tests. PostgreSQL,
+Redis, Memcached and OpenID Connect are future integrations.
+
+| HTTP route | Behavior |
+| --- | --- |
+| GET /, /chat.css, /chat.js | Trusted UI and explicitly registered assets |
+| GET /health | Public liveness check |
+| POST /api/login | URL-encoded username and password with matching Origin |
+| GET /api/session | Current identity, CSRF token and mode |
+| POST /api/logout | Revoke the session |
+| GET or POST /api/chats | List owned chats or create one |
+| GET /api/chats/:id | Last 50 turns, optionally pass the returned before cursor as a query parameter |
+| DELETE /api/chats/:id | Cancel and delete a conversation and its turns |
+| POST /api/chats/:id/message | Send message and request_id, receive a UTF-8 stream |
+| POST /api/chats/:id/stop | Cancel the active request_id for this chat |
+
+Authenticated mutations require `X-CSRF-Token`. Supply URL-encoded form
+bodies. Use a new request ID for a new turn. Retrying the same completed
+request returns the stored text. A conflicting key or overlapping turn
+returns 409. A saturated model returns 503 with Retry-After.
+
+The model sees at most 32 recent completed, nonempty pairs plus the new
+message. The GGUF tokenizer then drops oldest pairs until 96 reply tokens
+fit in the context window. The user limit is 768 UTF-8 bytes per message.
+Full history remains in the database. Torch-N owns model execution and
+token budgeting. This example owns the SQL migrations and account policy.

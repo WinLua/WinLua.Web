@@ -1,0 +1,7 @@
+local store = require("examples.chat.store")
+assert(#arg==2, "Usage: account DB_PATH USERNAME (supply password on stdin)")
+local db = store.open(arg[1])
+local password = assert(io.read("l"),"missing password on stdin")
+db:add_user(arg[2],password)
+db:close()
+print("Account created.")

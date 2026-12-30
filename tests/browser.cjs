@@ -1,0 +1,91 @@
+// Optional browser check. Uses a disposable browser context, user and database.
+const {chromium} = require("playwright");
+const {spawn, execFileSync} = require("node:child_process");
+const {once} = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const {randomUUID} = require("node:crypto");
+
+(async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(),"winlua-browser-"));
+    const db = path.join(root,"test.db"), stop = path.join(root,"stop");
+    const password = randomUUID();
+    const lua = process.env.WEB_LUA || "lua";
+    execFileSync(lua, ["bootstrap.lua", "examples/chat/account.lua", db, "tester"], {input:password+"\n"});
+    const child = spawn(lua, ["bootstrap.lua","examples/chat/server.lua","fake",db,"0",stop],
+        {stdio:["ignore","pipe","inherit"]});
+    let browser;
+    try {
+        const [ready] = await once(child.stdout,"data");
+        const url = ready.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+        browser = await chromium.launch({channel:"chrome",headless:true});
+        const page = await browser.newPage({viewport:{width:1280,height:800}});
+        const failures = [];
+        page.on("pageerror", error=>failures.push(String(error)));
+        page.setDefaultTimeout(6000);
+        await page.goto(url);
+        const theme = choice => page.locator(`button[data-theme-choice="${choice}"]:visible`).first();
+        const expectTheme = mode => page.waitForFunction(
+            expected => document.documentElement.dataset.theme === expected, mode);
+        await page.emulateMedia({colorScheme:"light"});
+        await theme("system").click();
+        await expectTheme("light");
+        await page.emulateMedia({colorScheme:"dark"});
+        await expectTheme("dark");
+        await theme("light").click();
+        await expectTheme("light");
+        assert.equal(await page.evaluate(()=>localStorage.getItem("winlua.theme")), "light");
+        await page.reload();
+        await expectTheme("light");
+        await theme("dark").click();
+        await expectTheme("dark");
+        await page.emulateMedia({colorScheme:"light"});
+        await expectTheme("dark");
+        await theme("system").click();
+        await expectTheme("light");
+        await page.fill("#username","tester");
+        await page.fill("#password",password);
+        await page.click("#login-form button");
+        await page.locator(".starter").first().click();
+        assert.ok((await page.inputValue("#message")).trim());
+        assert.equal(await page.locator(".message").count(), 0, "starter must not send");
+        await page.fill("#message", "first");
+        await page.press("#message", "Shift+Enter");
+        assert.equal(await page.inputValue("#message"), "first\n");
+        await page.fill("#message","Hi <strong>there</strong> 🌙");
+        await page.press("#message", "Enter");
+        await page.waitForSelector(".assistant .message-status:empty",{state:"attached"});
+        assert.equal(await page.textContent(".assistant .message-text"), "Turn 1 · Hi <strong>there</strong> 🌙");
+        assert.equal(await page.locator(".message-text strong").count(),0);
+        await page.reload();
+        await page.waitForSelector(".assistant");
+        await page.fill("#message","Check stop ".repeat(50));
+        await page.click("#send");
+        await page.waitForSelector(".assistant:last-child .message-text:not(:empty)");
+        await page.click("#stop");
+        await page.waitForFunction(()=>document.querySelector(".assistant:last-child .message-status").textContent.toLowerCase()==="interrupted");
+        await page.click("#new-chat");
+        await page.setViewportSize({width:390,height:844});
+        await page.fill("#message","new chat");
+        await page.click("#send");
+        await page.waitForSelector(".assistant .message-status:empty",{state:"attached"});
+        assert.equal(await page.textContent(".assistant .message-text"),"Turn 1 · new chat");
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        await page.click("#menu");
+        await page.press("body", "Escape");
+        await page.waitForFunction(()=>document.querySelector("#menu").getAttribute("aria-expanded")==="false");
+        await page.click("#menu");
+        await page.click("#logout");
+        await page.waitForSelector("#login-screen");
+        assert.equal(await page.locator(".message").count(),0);
+        assert.deepEqual(failures,[]);
+        console.log("Chrome themes, composer, login, UTF-8 stream, reload, stop, phone drawer and logout passed");
+    } finally {
+        if (browser) await browser.close();
+        fs.writeFileSync(stop,"");
+        if (child.exitCode===null) await once(child,"exit");
+        fs.rmSync(root,{recursive:true,force:true});
+    }
+})().catch(e=>{ console.error(e); process.exitCode=1; });

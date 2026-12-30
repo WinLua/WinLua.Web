@@ -2,20 +2,21 @@
 
 **A Lua web framework for server-rendered pages, JSON APIs and live streams.**
 
-WinLua.Web will let you define routes in Lua, put application logic in separate
-scripts and render HTML with Lua Pages. A single process will serve the site
+WinLua.Web lets you define routes in Lua, put application logic in separate
+scripts and render HTML with Lua Pages. A single process serves the site
 using [lua-http](https://github.com/daurnimator/lua-http) for HTTP and cqueues-n
 for asynchronous networking. The first language target is Lua 5.5.1.
 
-**Status** · Design stage. This repository contains the specification and work
-plan. The examples below describe the proposed API. There is no installable
-package yet.
+**Status** · Local prototype on macOS ARM64. W1–W9 have passed the
+[local checks](docs/VALIDATION.md). Packaging and public deployment are open.
+
+[Run the sample site and chat](docs/LOCAL.md) · [HTTP transport](docs/TRANSPORT.md)
 
 [Requirements and acceptance criteria](REQUIREMENTS.md) · [Implementation checklist](ROADMAP.md) · [CycloneDX release tooling](ROADMAP.md#w10--cyclonedx-sbom-and-cbom)
 
 ## A page in three files
 
-Imagine opening `/chat/42`. The router extracts the conversation ID, middleware
+With the store and authentication middleware provided by the application, imagine opening `/chat/42`. The router extracts the conversation ID, middleware
 checks the session, and the controller asks for a conversation owned by the
 current user. The template receives only the fields it needs.
 
@@ -24,8 +25,8 @@ current user. The template receives only the fields it needs.
 ```lua
 local chat = require("controllers.chat")
 
-return function(app)
-    app:get("/chat/:id", app.authenticated, chat.open)
+return function(app, auth)
+    app:get("/chat/:id", auth.required, chat.open)
 end
 ```
 
@@ -35,7 +36,7 @@ end
 local chat = {}
 
 function chat.open(ctx)
-    local thread = ctx.services.conversations:get(ctx.user.id, ctx.params.id)
+    local thread = ctx.services.store:get(ctx.user.id, ctx.params.id)
     if not thread then
         return ctx:error(404)
     end
@@ -54,7 +55,7 @@ return chat
 ```html
 <h1><?= title ?></h1>
 <?lua for _, message in ipairs(messages) do ?>
-  <p><strong><?= message.role ?></strong> <?= message.text ?></p>
+  <p><strong><?= message.role ?></strong> <?= message.content ?></p>
 <?lua end ?>
 ```
 
@@ -104,14 +105,14 @@ coroutine is serving the same route.
 | Serving | Local HTTP/1.1 | Optional reverse proxy with TLS, WebSockets |
 | Tooling | XMake build, run and test | Xrepo package and application generator |
 
-A restart will end in-memory sessions. Users can sign back in and reopen their
+A restart ends in-memory sessions. Users can sign back in and reopen their
 saved conversations. The database, login session and active model generation
 each have a different lifetime.
 
 ## First reference application
 
-The first end-to-end example will be a private, multi-user chat application
-using [Torch-N](https://github.com/WinLua/Torch-N). It will exercise login,
+The [chat example](examples/chat/server.lua) is a private, multi-user application
+using [Torch-N](https://github.com/WinLua/Torch-N). It exercises login,
 saved conversations, streamed replies, cancellation and concurrent users.
 The core framework must also serve a simple site on a machine with no model,
 GPU or inference library installed.
@@ -121,5 +122,4 @@ and Lua Pages are design references. The framework has no OpenResty or Nginx
 prerequisite. Third-party components must pass the review in the
 [roadmap](ROADMAP.md) before adoption.
 
-**Next step** · W1 proves that a minimal Lua application can serve concurrent
-HTTP requests using packaged dependencies under XMake.
+**Next step** · W10 covers the shared WinLua CycloneDX inventory tools.

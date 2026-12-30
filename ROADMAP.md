@@ -2,18 +2,22 @@
 
 [Overview](README.md) · [Requirements](REQUIREMENTS.md)
 
-**Next task · W1.** Serve a plain page and a health endpoint from a clean
-checkout with XMake, Lua 5.5.1, cqueues-n and lua-http. Prove a slow request
-does not block a second client before building the rest of the framework.
+**Next task · W10.1.** Define release inventory profiles for the minimal
+framework, local accounts and Torch-N Chat. W10 tooling and W11 packaging
+remain open. Verify dependency redistribution rights before distributing
+the native components.
 
-The project is at the specification stage. Check a box only when the named
-acceptance check passes. Record the command, revision, OS, architecture and
-runtime with each result. A passing Torch-N test is useful prior evidence,
-but each integration needs its own WinLua.Web result.
+**W1–W9 passed locally** with the staged Lua 5.5.1 dependencies on macOS
+ARM64. [Commands, evidence and limitations](docs/VALIDATION.md) ·
+[Transport provenance](docs/TRANSPORT.md) · [Run the examples](docs/LOCAL.md)
+
+These checkmarks refer to the local acceptance checks. Native Windows and
+Linux runs, a clean dependency installation and a public release remain
+separate deliverables.
 
 ## Milestone A · A small web application
 
-- [ ] **W1 · HTTP transport and XMake bootstrap** (R01, R04). Pin dependencies,
+- [x] **W1 · HTTP transport and XMake bootstrap** (R01, R04). Pin dependencies,
   verify their licenses and package the cqueues-n socket adapter needed by
   lua-http. Remove reliance on test directories and personal checkout paths.
   Review Sailor's routing and Lua Pages conventions for useful ideas. Record
@@ -22,19 +26,19 @@ but each integration needs its own WinLua.Web result.
   **Done when** a clean build serves `GET /` and `GET /health` on loopback,
   a second client receives health during a slow stream, and shutdown frees
   the listener. No model, database or external HTTP server is required.
-- [ ] **W2 · Router and request lifecycle** (after W1, R02). Implement
+- [x] **W2 · Router and request lifecycle** (after W1, R02). Implement
   method registration, path parameters, query parsing, groups, middleware,
   per-request contexts and Lua controller modules.
   **Done when** tests cover route precedence, duplicate routes, malformed
   URLs, 404, 405, early rejection and cleanup after a handler throws.
   Concurrent requests must never see each other's context.
-- [ ] **W3 · Lua Pages and static assets** (after W2, R03). Support trusted
+- [x] **W3 · Lua Pages and static assets** (after W2, R03). Support trusted
   `.lp` templates, escaped output, loops, layouts, components and cached
   compilation. Serve a public asset directory.
   **Done when** the README page renders from a controller, untrusted text
   displays literally, two users share no render data, and path traversal,
   symlink escapes and include cycles fail safely.
-- [ ] **W4 · JSON, streaming and operational limits** (after W2, R04).
+- [x] **W4 · JSON, streaming and operational limits** (after W2, R04).
   Add response helpers, structured errors, request IDs, host and origin
   checks, bounded queues, timeouts, cancellation and backpressure.
   **Done when** one, two and four streams complete, cancelling one leaves
@@ -44,19 +48,19 @@ but each integration needs its own WinLua.Web result.
 
 ## Milestone B · Optional state and accounts
 
-- [ ] **W5 · Adapter contracts** (after W2, R05–R08). Define repositories,
+- [x] **W5 · Adapter contracts** (after W2, R05–R08). Define repositories,
   identity verification and session operations as separate Lua interfaces.
   Specify error handling, configuration and versioned migration rules.
   Coordinate with Torch-N S4 (history contract), S5 (SQLite) and S6
   (PostgreSQL). Agree on one chat schema and ownership of its migrations.
   **Done when** contract tests can substitute each provider independently
   and invalid configuration fails before the server listens.
-- [ ] **W6 · SQLite persistence** (after W5, R06). Implement migrations,
+- [x] **W6 · SQLite persistence** (after W5, R06). Implement migrations,
   parameterized queries, WAL and bounded serialized writes. Include a
   fixture that upgrades an older database.
   **Done when** concurrent reads, contention, rollback, migration and
   restart recovery pass with a temporary database.
-- [ ] **W7 · Memory sessions and local passwords** (after W4–W6, R07–R08).
+- [x] **W7 · Memory sessions and local passwords** (after W4–W6, R07–R08).
   Add operator account creation, Argon2id, login throttling, session expiry,
   rotation, revocation, CSRF checks and protected routes. Implement the
   in-memory session adapter only at this stage.
@@ -66,14 +70,14 @@ but each integration needs its own WinLua.Web result.
 
 ## Milestone C · Torch-N Chat reference application
 
-- [ ] **W8 · Private history and browser UI** (after W3, W7, R09–R10).
+- [x] **W8 · Private history and browser UI** (after W3, W7, R09–R10).
   Use a deterministic inference double. Build login, logout, chat list,
   new, reopen, delete, stream, Stop and retry in HTML, CSS and JavaScript.
   Store turns in short transactions with idempotent submissions.
   **Done when** two users can reopen their own chats after a restart,
   cannot read or change each other's data, and retries, interruption,
   simultaneous sends and deletion during generation preserve consistency.
-- [ ] **W9 · Live Torch-N integration** (after W8, R09–R10). Connect the
+- [x] **W9 · Live Torch-N integration** (after W8, R09–R10). Connect the
   service adapter to Torch-N, preserve a separate stateless example and
   supply bounded conversation context to the real model.
   **Done when** a captured multi-turn input uses the correct roles and
@@ -86,7 +90,7 @@ but each integration needs its own WinLua.Web result.
 
 ### W10 · CycloneDX SBOM and CBOM
 
-Start alongside W1. Complete before publishing distributable artifacts (R11).
+Complete before publishing distributable artifacts (R11).
 Use the shared WinLua.Build tooling and Xrepo package `winlua.sbom` as the
 starting point. Keep project-specific manifests here and put reusable
 generation and validation in WinLua tooling. Treat CBOM coverage as an
