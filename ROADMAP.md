@@ -2,6 +2,8 @@
 
 [Overview](README.md) · [Requirements](REQUIREMENTS.md)
 
+[Interactive pages proposal](docs/WEB-ARCHITECTURE.md) · [Three-worker session prompt](docs/IMPLEMENTATION-PROMPT.md)
+
 **Next task · W10.1.** Define release inventory profiles for the minimal
 framework, local accounts and Torch-N Chat. W10 tooling and W11 packaging
 remain open. Verify dependency redistribution rights before distributing
@@ -160,3 +162,71 @@ and a second WinLua project can use the tooling without importing WinLua.Web.
 | W17 · WebSockets and proxy deployment | W4, W7 | Check bidirectional cancellation, trusted proxy configuration, HTTPS cookies and direct loopback use. |
 | W18 · Developer tools | W3, W6 | Evaluate form generation, validation, optional ORM and development reload against a small CRUD site. |
 | W19 · LuaJIT | W11.1 | Record compatibility and concurrency results separately from Lua 5.5.1. |
+
+## Proposed work · Interactive Lua Pages
+
+These milestones extend W3 and W8. W10 and W11 retain their existing
+release priorities. See the [architecture proposal](docs/WEB-ARCHITECTURE.md)
+for the sidebar example and [session prompt](docs/IMPLEMENTATION-PROMPT.md)
+for the division of work. All milestones below are open.
+
+### First trial
+
+- [ ] **W20 · Lua Pages 2 foundations** (W3, R03). Preserve Lua blocks,
+  escaped text, parameterized includes and cached compilation. Map errors
+  to the original view and line. Define a narrow way to bind a validated
+  conversation ID in a quoted data attribute.
+  **Done when** existing views pass unchanged, a shared partial renders
+  alone and inside a page, two users share no data, and tests cover UTF-8,
+  quotes, invalid IDs, unsupported contexts, include cycles and errors in
+  nested views. Client errors reveal no template source.
+- [ ] **W21 · HTML fragments and optional HTMX** (W3, W4, W7, R11).
+  Compare ordinary Fetch and HTMX using the same authenticated HTML
+  fragment. Use existing render calls where possible. Review the asset,
+  license, version, notices and inventory impact before adoption.
+  **Done when** the minimal site needs no extra assets, the enhanced
+  example works under the existing CSP, private HTML stays out of history
+  snapshots, and tests cover session expiry, ownership, unchanged CSRF
+  enforcement and failed or late requests. No JSON endpoint changes format.
+- [ ] **W22 · Studio sidebar trial** (W8, W20, W21, R09–R10).
+  Compare the opt-in sidebar with the existing vanilla JavaScript client
+  using the same dataset and deterministic model.
+  **Done when** both paths pass empty history, initial reopen, create,
+  select, delete, logout during refresh, keyboard focus, title updates,
+  streaming, Stop and retry checks. Record requests, transferred bytes,
+  warm latency and code complexity. Decide whether to keep, revise or
+  drop the trial. Preserve the R09 default pending an explicit decision.
+
+### Follow-up decisions
+
+| Task | Depends on | Completion check |
+| --- | --- | --- |
+| W23 · Layout inheritance and optional `<wl:...>` tags | W20, W22 findings | Demonstrate defaults and overrides, reject cycles and invalid attributes, and compare generated markup with plain HTML. Coordinate reload with W18. |
+| W24 · Vue evaluation | W22 findings | Compare a settings panel with linked inputs and undo against vanilla JavaScript. Document CSP, build cost and DOM ownership. Keep Vue optional. |
+| W25 · Live status updates | W4, concrete use case | Compare polling and SSE under reconnect, overload and disconnect. Use W17 for bidirectional needs. Verify that existing reply streaming remains independent. |
+| W26 · Browser Lua feasibility | Separate research decision | Compare Fengari and WebAssembly for an offline console, including WinLua4 compatibility, browser bindings, isolation, size and startup. Record a recommendation before proposing runtime changes. |
+
+### W27 · Functional Lua Components
+
+Depends on W3 and R03. Coordinate with W20 for diagnostics and W22 for
+the Studio example. The [function examples](docs/WEB-ARCHITECTURE.md#functional-lua-components)
+use existing Lua Pages syntax and can be tested independently of HTMX.
+
+- [ ] **W27.1 · Compatibility.** Test local functions containing markup,
+  repeated calls in a loop and functions returning HTML strings. Verify
+  escaped text and deliberate raw output with separate expected results.
+- [ ] **W27.2 · Composition.** Exercise nested callbacks, required body
+  slots, optional named headings and default content. Check output order,
+  missing required inputs and diagnostics for errors inside callbacks.
+- [ ] **W27.3 · Reusable library.** Register trusted component views and
+  document explicit inputs and slot contracts. Reuse a panel in two Studio
+  views. Check that independent renders never share callbacks or user data.
+- [ ] **W27.4 · Integration.** Render a component in a full page and as an
+  authenticated fragment. Compare the component markup with identical
+  data. Test empty lists, UTF-8 and HTML-like titles. Confirm that dynamic
+  text is escaped exactly once and the existing JSON routes still work.
+
+**Done when** the examples run as compatibility tests, Studio demonstrates
+reuse, and the component guide explains when to use direct rendering,
+escaped return values, trusted raw output and named slots. Record any
+proposed WinLua4 extension separately for approval.
