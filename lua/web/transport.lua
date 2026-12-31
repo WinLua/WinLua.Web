@@ -5,15 +5,18 @@ local socket = require "cqueues.socket"
 local http = require "http.h1_connection"
 local headers = require "http.headers"
 local origin = require "web.origin"
+local logging = require "web.log"
 local M = {}
+local known_method = {GET=true, HEAD=true, POST=true, PUT=true, PATCH=true, DELETE=true,
+    OPTIONS=true, CONNECT=true, TRACE=true}
 
 local function integer(value, low, high, name)
     assert(math.type(value) == "integer" and value >= low and value <= high, "invalid " .. name)
     return value
 end
 
-local function response_for(stream, timeout, method)
-    local response = {started = false, finished = false}
+local function response_for(stream, timeout, method, state)
+    local response = {started = false, finished = false, bytes=0}
     local function begin(status, fields, length)
         assert(not response.started, "response already started")
         integer(status, 200, 599, "status")
@@ -34,6 +37,7 @@ local function response_for(stream, timeout, method)
             end
         end
         if not seen["x-content-type-options"] then h:append("x-content-type-options", "nosniff") end
+        if not seen["x-request-id"] then h:append("x-request-id", state.id) end
         local empty = method == "HEAD" or status == 204 or status == 304
         if status ~= 204 and status ~= 304 then
             if length then h:append("content-length", tostring(length))
@@ -41,17 +45,22 @@ local function response_for(stream, timeout, method)
         end
         -- A failed write can have already sent part of the headers.
         response.started = true
+        response.status = status
         local ok = stream:write_headers(h, empty, timeout)
-        if not ok then response.finished = true; return false end
+        if not ok then response.finished = true; response.failed = true; return false end
         if empty then response.finished = true end
         return true
     end
-    function response:start(status, fields) return begin(status, fields, nil) end
+    function response:start(status, fields)
+        state.stream = true
+        if state.mark_stream then state.mark_stream() end
+        return begin(status, fields, nil)
+    end
     function response:write(chunk)
         assert(self.started and not self.finished, "response is not writable")
         assert(type(chunk) == "string", "expected string chunk")
         local ok = stream:write_chunk(chunk, false, timeout)
-        if not ok then self.finished = true end
+        if not ok then self.finished = true; self.failed = true else self.bytes = self.bytes + #chunk end
         return not not ok
     end
     function response:finish()
@@ -59,6 +68,7 @@ local function response_for(stream, timeout, method)
         assert(self.started, "response has not started")
         local ok = stream:write_chunk("", true, timeout)
         self.finished = true
+        if not ok then self.failed = true end
         return not not ok
     end
     function response:send(status, body, fields)
@@ -67,7 +77,28 @@ local function response_for(stream, timeout, method)
         if self.finished then return true end
         local ok = stream:write_chunk(body, true, timeout)
         self.finished = true
+        if not ok then self.failed = true else self.bytes = self.bytes + #body end
         return not not ok
+    end
+    function response:check_upgrade(settings)
+        if not state.websocket then return false end
+        local supplied = state.origin
+        if not supplied then return settings.allow_no_origin end
+        if supplied == "null" or supplied == "" then return false end
+        if not settings.origins then return supplied == state.expected end
+        for _, allowed in ipairs(settings.origins) do if supplied == allowed then return true end end
+        return false
+    end
+    function response:upgrade(settings)
+        assert(not self.started and state.websocket, "invalid upgrade")
+        if state.is_stopping() then self:send(503, "Server draining.\n"); return nil end
+        self.started, self.status = true, 101
+        local ws = require("web.websocket").accept(stream, state.key, settings, timeout, state.id)
+        self.finished = true
+        if not ws then self.failed = true; return nil end
+        state.ws = ws
+        if not state.upgraded() then return nil end
+        return ws
     end
     return response
 end
@@ -89,7 +120,37 @@ local function collect_headers(h)
     return fields
 end
 
-local function handle(raw, app, options, authority)
+local function metric(state, name, ...)
+    if state.metrics and state.metrics[name] then
+        local ok, result = pcall(state.metrics[name], state.metrics, ...)
+        if ok then return result end
+    end
+end
+local function begin(state, app, method)
+    if state.begun then return end
+    state.begun = true
+    state.app, state.metrics = app, app and app._metrics
+    state.token = metric(state, "begin", method)
+end
+local function complete(state, outcome)
+    if state.completed then return end
+    state.completed = true
+    local res = state.response or {}
+    if res.failed then outcome = "aborted"
+    elseif not outcome then
+        if not res.finished then outcome = "aborted"
+        elseif res.status and res.status >= 500 then outcome = "error"
+        elseif res.status and res.status >= 400 then outcome = "rejected"
+        else outcome = "completed" end
+    end
+    local elapsed = cq.monotime() - state.started
+    metric(state, "finish", state.token, {status=res.status, outcome=outcome, elapsed=elapsed})
+    local log = state.app and state.app._log or state.server_log
+    if log then log:emit({event="http.access", level="info", id=state.id, method=state.method,
+        route=state.request and state.request.route, status=res.status, bytes=res.bytes or 0,
+        elapsed=elapsed, outcome=outcome, stream=state.stream or false}) end
+end
+local function handle(raw, app, options, authority, state)
     assert(raw:setnodelay(true))
     local connection = http.new(facade.wrap(raw), "server", 1.1)
     local stream = connection:get_next_incoming_stream(options.timeout)
@@ -97,17 +158,31 @@ local function handle(raw, app, options, authority)
     local h = stream:get_headers(options.timeout)
     if not h then return end
     local method, target = h:get(":method"), h:get(":path")
-    local response = response_for(stream, options.timeout, method)
+    state.method = known_method[method] and method or "OTHER"
     local fields = collect_headers(h)
+    local site = fields and options.https_sites and options.https_sites[fields.host]
+    if site then app = site.app end
+    if options.https_sites and not site then app = nil end
+    begin(state, app, state.method)
+    local response = response_for(stream, options.timeout, method, state)
+    state.response = response
     if not fields or not target or target:sub(1, 1) ~= "/" or target:sub(1, 2) == "//" then
         return response:send(400, "Bad request.\n")
     end
-    local site = options.https_sites and options.https_sites[fields.host]
     local expected = site and site.origin or (not options.https_sites and fields.host == authority and "http://" .. authority)
-    if not expected or (fields.origin and fields.origin ~= expected) then
+    local upgrading = fields.upgrade or (fields.connection or ""):lower():find("upgrade", 1, true)
+    if not expected or (not upgrading and fields.origin and fields.origin ~= expected) then
         return response:send(403, "Forbidden.\n")
     end
-    if site then app = site.app end
+    state.expected, state.origin = expected, fields.origin
+    if upgrading then
+        local websocket = require "web.websocket"
+        local valid, key = websocket.valid(h, fields, stream.peer_version)
+        if method ~= "GET" or not valid or fields["content-length"] or fields["transfer-encoding"] then
+            return response:send(400, "Invalid upgrade.\n")
+        end
+        state.websocket, state.key = true, key
+    end
     -- Reject ambiguous framing and unsupported transfer codings before reading a body.
     if fields["transfer-encoding"] then return response:send(400, "Unsupported transfer encoding.\n") end
     local length = fields["content-length"]
@@ -124,9 +199,12 @@ local function handle(raw, app, options, authority)
         if received > length then return response:send(400, "Invalid request body.\n") end
         parts[#parts + 1] = chunk
     end
-    local request = {method = method, target = target, headers = fields, body = table.concat(parts)}
+    local request = {id=state.id, websocket=state.websocket, method = method, target = target,
+        headers = fields, body = table.concat(parts)}
+    state.request = request
     local ok = pcall(app.handle, app, request, response)
     if not ok then
+        state.handler_error = true
         if not response.started then response:send(500, "Internal server error.\n") end
     elseif not response.started then
         response:send(500, "Internal server error.\n")
@@ -164,19 +242,83 @@ function M.serve(app, options)
     local _, bound_host, bound_port = listener:localname()
     local authority = (bound_host:find(":", 1, true) and "[" .. bound_host .. "]" or bound_host) .. ":" .. bound_port
     local queue, active = cq.new(), 0
+    local serial, stopping, sockets, logs = 0, false, {}, {}
+    local server_log = options.log and logging.new(options.log == true and {} or options.log)
+    local function add_log(log)
+        if log then logs[log] = true end
+    end
+    add_log(server_log)
+    if app then add_log(app._log) end
+    for _, site in pairs(https_sites or {}) do add_log(site.app._log) end
+    local function new_state()
+        serial = serial + 1
+        local started = cq.monotime()
+        local state = {started=started, id=("%x-%x"):format(math.floor(started * 1000000), serial),
+            server_log=server_log}
+        state.is_stopping = function() return stopping or (options.should_stop and options.should_stop()) end
+        state.upgraded = function()
+            metric(state, "upgrade", state.token)
+            complete(state, "completed")
+            local log = state.app and state.app._log or state.server_log
+            if log then log:emit({event="websocket.upgrade", level="info", id=state.id}) end
+            return true
+        end
+        state.mark_stream = function() metric(state, "stream", state.token) end
+        return state
+    end
+    if next(logs) then
+        queue:wrap(function()
+            repeat
+                for log in pairs(logs) do log:drain(32) end
+                if stopping and active == 0 then
+                    for log in pairs(logs) do log:discard() end
+                    break
+                end
+                cq.sleep(0.05)
+            until false
+        end)
+    end
     queue:wrap(function()
         if options.on_listen then options.on_listen(bound_port) end
         while not (options.should_stop and options.should_stop()) do
             local raw, code = listener:accept(0.1)
             if raw then
                 if active >= settings.max_connections then
+                    local state = new_state()
+                    begin(state, app, "OTHER")
+                    state.response = {status=503, finished=true}
                     -- Best effort, without holding up the accept loop.
                     raw:xwrite("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n", "bn", 0)
                     raw:close()
+                    complete(state, "rejected")
                 else
                     active = active + 1
+                    local state = new_state()
+                    local upgraded = state.upgraded
+                    state.upgraded = function()
+                        if state.is_stopping() then
+                            upgraded()
+                            state.ws.reason, state.ws.closed, state.ws.code = "drain", true, 1006
+                            raw:close()
+                            return false
+                        end
+                        sockets[raw] = state
+                        return upgraded()
+                    end
                     queue:wrap(function()
-                        pcall(handle, raw, app, settings, authority)
+                        local ok = pcall(handle, raw, app, settings, authority, state)
+                        if not state.begun then begin(state, app, "OTHER") end
+                        if state.ws then
+                            local ws = state.ws
+                            if not ws.closed then ws:close(ok and 1000 or 1011) end
+                            metric(state, "close", state.token)
+                            local log = state.app and state.app._log or state.server_log
+                            if log then log:emit({event="websocket.close", level="info", id=state.id,
+                                code=ws.code or 1006, outcome=ws.reason or (ok and "closed" or "error")}) end
+                            sockets[raw] = nil
+                        end
+                        local interrupted = state.response and state.response.started and not state.response.finished
+                        complete(state, interrupted and "aborted" or not ok and "error" or state.handler_error and "error" or nil)
                         raw:close()
                         active = active - 1
                     end)
@@ -185,6 +327,15 @@ function M.serve(app, options)
                 listener:close()
                 error("accept failed: " .. tostring(code))
             end
+        end
+        stopping = true
+        if app and app._health then pcall(app._health.drain, app._health, true) end
+        for _, site in pairs(https_sites or {}) do
+            if site.app._health then pcall(site.app._health.drain, site.app._health, true) end
+        end
+        for raw, state in pairs(sockets) do
+            state.ws.reason = "drain"
+            raw:close()
         end
         listener:close()
         -- Existing handlers remain scheduled until they finish.

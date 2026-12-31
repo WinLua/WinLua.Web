@@ -1,5 +1,6 @@
 local json = require "web.json"
 local views = require "web.views"
+local logging = require "web.log"
 local M = {}
 local bad_input = {}
 local defaults = {
@@ -156,6 +157,13 @@ function Context:write(chunk)
     return ok
 end
 function Context:finish() return self.response:finish() end
+function Context:log(level, event, fields)
+    local entry = {}
+    for k,v in pairs(fields or {}) do entry[k] = v end
+    entry.id, entry.level, entry.event = self.id, level, event
+    if self._log then return self._log:emit(entry) end
+    return false
+end
 
 local App = {}
 App.__index = App
@@ -168,7 +176,7 @@ local function register(app, method, path, chain)
             error("ambiguous route: " .. method .. " " .. path, 3)
         end
     end
-    app._routes[#app._routes+1] = {method=method, parts=parts, score=score, chain=chain}
+    app._routes[#app._routes+1] = {method=method, parts=parts, score=score, chain=chain, path=path}
     return app
 end
 function App:use(fn)
@@ -220,12 +228,44 @@ function App:asset(path, mime, bytes)
     return self:get(path, function(ctx) return ctx:send(200, bytes, mime) end)
 end
 
+function App:ws(path, authorize, handler, options)
+    assert(type(authorize) == "function" and type(handler) == "function", "expected upgrade callbacks")
+    options = options or {}
+    local function bound(v, default, max)
+        v = v or default
+        assert(type(v) == "number" and v > 0 and v <= max, "invalid WebSocket limit")
+        return v
+    end
+    local settings = {origins=options.origins, allow_no_origin=options.allow_no_origin == true,
+        max_message=bound(options.max_message, 65536, 16777216),
+        max_fragments=bound(options.max_fragments, 64, 4096),
+        idle_timeout=bound(options.idle_timeout, 30, 3600)}
+    if settings.origins then
+        assert(type(settings.origins) == "table")
+        for _, value in ipairs(settings.origins) do
+            assert(type(value) == "string" and value ~= "" and value ~= "null")
+        end
+    end
+    register(self, "WEBSOCKET", path, {function(ctx)
+        if not ctx.response:check_upgrade(settings) then return ctx:error(403, "Forbidden.\n") end
+        local allowed = authorize(ctx)
+        if ctx.response.started then return end
+        if not allowed then
+            if not ctx.response.started then return ctx:error(403, "Forbidden.\n") end
+            return
+        end
+        local ws = ctx.response:upgrade(settings)
+        if ws then return handler(ctx, ws) end
+    end})
+    return self
+end
+
 function App:handle(req, res)
     self._sequence = self._sequence + 1
     local started = self._clock()
-    local id = ("%x-%x"):format(math.floor(started * 1000000), self._sequence)
+    local id = req.id or ("%x-%x"):format(math.floor(started * 1000000), self._sequence)
     local ctx = setmetatable({cancelled=false, services=self.services, params={}, query={}, request=req, response=res,
-        _cleanup={}, _render=self._render, id=id}, Context)
+        _cleanup={}, _render=self._render, _log=self._log, id=id}, Context)
     local function dispatch()
         if req.target:find("#", 1, true) then error(bad_input, 0) end
         local path, query = req.target:match("^([^?]*)%??(.*)$")
@@ -235,9 +275,10 @@ function App:handle(req, res)
         for _, route in ipairs(self._routes) do
             local found = match(route.parts, parts)
             if found then
-                allow[route.method] = true
+                if route.method ~= "WEBSOCKET" then allow[route.method] = true end
                 if route.method == "GET" then allow.HEAD = true end
-                if route.method == req.method or (req.method == "HEAD" and route.method == "GET") then
+                if (req.websocket and route.method == "WEBSOCKET") or
+                    (not req.websocket and route.method ~= "WEBSOCKET" and (route.method == req.method or (req.method == "HEAD" and route.method == "GET"))) then
                     if not best or route.score > best.score or
                         (route.score == best.score and route.method == req.method) then best, params = route, found end
                 end
@@ -254,6 +295,7 @@ function App:handle(req, res)
             end
         end
         ctx.params = params or {}
+        if best then req.route = best.path end
         local chain = {}
         for _, fn in ipairs(self._middleware) do chain[#chain+1] = fn end
         for _, fn in ipairs(best and best.chain or {terminal}) do chain[#chain+1] = fn end
@@ -286,7 +328,16 @@ end
 
 function M.new(options)
     options = options or {}
+    local log
+    if options.log then
+        if type(options.log) == "table" and type(options.log.emit) == "function" then
+            assert(type(options.log.drain) == "function" and type(options.log.discard) == "function")
+            log = options.log
+        else log = logging.new(options.log == true and {} or options.log) end
+    end
     return setmetatable({_routes={}, _middleware={}, _sequence=0, services=options.services or {},
-        _render=views(options.views or {}), _clock=options.clock or os.clock, _logger=options.logger}, App)
+        _render=views(options.views or {}), _clock=options.clock or os.clock, _logger=options.logger,
+        _log=log, _metrics=options.metrics,
+        _health=options.health}, App)
 end
 return M

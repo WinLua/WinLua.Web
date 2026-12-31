@@ -135,6 +135,22 @@ function M.new(options)
         return session ~= nil and (not ctx.user or ctx.user.id == session.user_id)
     end
 
+    -- The transport must validate the Origin against its configured policy
+    -- before calling this cookie-only authorization hook.
+    function auth:authorize_upgrade(ctx)
+        local headers = ctx.request.headers
+        if type(headers.origin) ~= "string" or headers.origin == "" or headers.origin == "null"
+            or headers.authorization ~= nil then
+            ctx:error(403, "Invalid origin or credentials")
+            return nil
+        end
+        local session = current(ctx)
+        if not session then ctx:error(401, "Sign in required"); return nil end
+        ctx.user = {id = session.user_id, username = session.username}
+        ctx.session = session
+        return true
+    end
+
     auth.required = function(ctx, next)
         local session = current(ctx)
         if not session then return ctx:error(401, "Sign in required") end

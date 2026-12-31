@@ -93,3 +93,33 @@ custom:mount(app,"test")
 assert(login("alice","another").status==200)
 assert(login("alice","alice").status==401)
 print("Independent adapter and invalid configuration checks passed")
+
+-- The transport validates the configured Origin before this cookie-only hook.
+local upgrade_store = auth_module.memory(random, function() return now end, 2)
+local upgrade_auth = auth_module.new({accounts = accounts, random = random, sessions = upgrade_store,
+    clock = function() return now end})
+local session_id = upgrade_store:create(1, 5, random(32), "alice")
+local function upgrade(headers, status)
+    local ctx = {request = {headers = headers}}
+    function ctx:error(code) self.status = code; return true end
+    local allowed = upgrade_auth:authorize_upgrade(ctx)
+    assert(ctx.status == status)
+    if status then assert(not allowed and not ctx.user) else
+        assert(allowed and ctx.user.id == 1 and ctx.session.user_id == 1)
+    end
+    return ctx
+end
+local cookie = "winlua_session=" .. session_id
+local authorized = upgrade({cookie = cookie, origin = "http://localhost:8080"})
+assert(upgrade_auth:valid(authorized))
+upgrade({cookie = cookie}, 403)
+upgrade({cookie = cookie, origin = "null"}, 403)
+upgrade({cookie = cookie, origin = "http://localhost:8080", authorization = "Bearer fixture"}, 403)
+upgrade({origin = "http://localhost:8080"}, 401)
+now = now + 5
+assert(not upgrade_auth:valid(authorized))
+upgrade({cookie = cookie, origin = "http://localhost:8080"}, 401)
+local revoked = upgrade_store:create(1, 5, random(32), "alice")
+upgrade_store:revoke(revoked)
+upgrade({cookie = "winlua_session=" .. revoked, origin = "http://localhost:8080"}, 401)
+print("Cookie upgrade authorization and expiry passed")
