@@ -21,7 +21,7 @@ Run these commands in separate terminals with the same runtime configuration. Ke
 
 ```sh
 xmake run studio_model 8081 .local/stop-model
-xmake run studio .local/studio.db 8080 8081 .local/stop-studio
+WEB_STUDIO_FIXTURE_MODE=1 xmake run studio .local/studio.db 8080 8081 .local/stop-studio
 ```
 
 Sign in at `http://127.0.0.1:8080/`. Open **Jobs**, choose a model and input file, then create, upload and submit. **Poll** resumes a job by ID. A completed job offers verified downloads and **Show prediction trace**. The browser saves model selection per chat. Coding clients use `http://127.0.0.1:8080/v1`, the API key, and `local-chat` or `remote-chat` as the request model. `GET /v1/models` lists both aliases. The fixture coding models stream text.
@@ -37,13 +37,32 @@ Calls are scoped by authenticated account. A bearer key uses `Authorization: Bea
 | Submit | `POST /api/jobs/:id/submit` | Job and resolved model pin once accepted. A replay uses the original job ID and accepted pin after promotion. |
 | Poll | `GET /api/jobs/:id` | Job, input descriptors, status and, on success, the complete output manifest. |
 | Download | `GET /api/jobs/:id/outputs/:name` | Verified bytes with `Content-Type` and `X-Content-SHA256`. Verify the length and digest against the manifest at the client. |
-| Trace | `GET /api/jobs/:id/trace` | Verified deployment receipt, model bundle manifest, training record and build receipt for the successful job. |
+| Trace | `GET /api/jobs/:id/trace` | Owner-facing projection of verified deployment, bundle, training and build identities for the successful job. |
 
 Job records carry `schema_version`, `id`, `operation`, and `status`. The accepted `model` contains `model_id`, `version`, `digest`, `preprocessing_digest`, `deployment_id`, `backend`, and `adapter`. Running and completed records carry an `attempt_id`. Success also carries `outcome`, `actual_backend`, and `deployment_id`. Input and output descriptors contain `name`, `media_type`, `length` in bytes, and SHA-256 `digest`. The fixture request-body limit is 1 MiB.
 
 Statuses are `staged`, `resolving`, `queued`, `running`, `succeeded`, and `failed`. The controller publishes success after checking the terminal attempt, deployment identity, manifest and every named output. An unknown or out-of-scope ID returns `404`. A key reused with a different model or operation, or a change to submitted input, returns `409`. An input digest mismatch returns `422`.
 
 The `svm` fixture accepts `input.csv` with the exact feature header `x` and one row per observation, or `input.json` with a `rows` array. The `cnn` fixture accepts `input.json` with three numbers per row. Both return `output.json` with `predictions` and `scores`.
+
+## Response limits
+
+The Studio HTTP client defaults to a 1 MiB response body limit. Set
+`max_bytes` before opening a response to select a different limit, up to
+64 MiB. Declared lengths are checked before body reads. Chunked responses
+have a 1 MiB ceiling per HTTP chunk, and fixed-length and close-delimited
+bodies are read in blocks of at most 16 KiB. The same request deadline
+covers headers and body. The job client checks the output descriptor
+against a 16 MiB download limit before contacting the output endpoint.
+Set `max_output_bytes` to enforce a smaller limit.
+
+For a remote model, separate limits apply to the HTTP body, decoded text,
+NDJSON frames and pending output. Studio accepts up to 1 MiB of body data,
+256 KiB of decoded text and 8192 frames per generation. Each frame can
+contain up to 64 KiB of encoded data. The consumer queue holds up to
+128 items and 64 KiB of text. A generation completes after one completion
+frame and the end of the response. Cancelling closes the provider connection
+and releases queued output.
 
 ## WinLua4 client commands
 
@@ -126,9 +145,11 @@ return {
 }
 ```
 
-Start the model service and Studio with the existing startup commands. The
-optional config switches only the mounted jobs controller. The existing
-fixture controller is the default when the config variable is absent.
+Start Studio with `WEB_STUDIO_DURABLE_CONFIG` set and
+`WEB_STUDIO_FIXTURE_MODE` unset. Studio requires exactly one of the durable
+configuration or explicit `WEB_STUDIO_FIXTURE_MODE=1`. Startup fails if
+neither or both are set. The fixture mode command above enables the fixture
+controller and automatic fixture promotion.
 
 Use the `svm-native` alias and the exact Track 1 request JSON. The accepted
 job record includes `durable_job_id` for controller history inspection.
@@ -160,6 +181,7 @@ xmake run checks
 mkdir -p .local
 scratch=$(mktemp -d "$PWD/.local/durable-controller.XXXXXX")
 "$WEB_LUA" bootstrap.lua tests/studio_durable_controller.lua "$scratch"
+"$WEB_LUA" bootstrap.lua tests/studio_trace.lua
 ```
 
 ### Rebuilt Web sidebar

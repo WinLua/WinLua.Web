@@ -7,9 +7,6 @@ local store_module = require("examples.chat.store")
 local registry_module = require("studio.registry")
 local generation_module = require("studio.generation")
 local models = require("examples.studio.models")
-local fixtures = dofile("tests/fixtures/studio/model/loader.lua")
-local entries = fixtures.load()
-
 local function promote(registry, numeric, generation, alias, entry, remote_port)
     local pin = registry:register(entry.manifest, entry.artifacts)
     local spec = entry.spec
@@ -51,9 +48,7 @@ local function exists(path)
     return true
 end
 
-local function durable_controller(store, registry)
-    local config_path = os.getenv("WEB_STUDIO_DURABLE_CONFIG")
-    if not config_path then return end
+local function durable_controller(store, registry, config_path)
     local config = assert(loadfile(config_path, "t"))()
     assert(type(config) == "table", "expected a trusted Studio configuration table")
     return require("studio.durable_controller").new({
@@ -65,6 +60,11 @@ local function durable_controller(store, registry)
 end
 
 local function serve(path, port, remote_port, stop_file)
+    local fixture_mode = os.getenv("WEB_STUDIO_FIXTURE_MODE")
+    local durable_config = os.getenv("WEB_STUDIO_DURABLE_CONFIG")
+    assert(fixture_mode == nil or fixture_mode == "1", "Invalid WEB_STUDIO_FIXTURE_MODE")
+    assert((fixture_mode == "1") ~= (durable_config ~= nil and durable_config ~= ""),
+        "Set exactly one of WEB_STUDIO_FIXTURE_MODE=1 or WEB_STUDIO_DURABLE_CONFIG")
     local store, auth = require("examples.chat.providers")({path = path})
     local registry = registry_module.new({digest = native.sha256, db = store.db})
     local numeric = require("studio.numeric").new(registry)
@@ -102,10 +102,14 @@ local function serve(path, port, remote_port, stop_file)
             controller:run(id)
         end)
     end
-    local controller = durable_controller(store, registry)
-    if not controller then
+    local controller, fixtures, entries
+    if fixture_mode == "1" then
+        fixtures = dofile("tests/fixtures/studio/model/loader.lua")
+        entries = fixtures.load()
         controller = require("studio.test_controller").new({registry = registry, numeric = numeric,
             sha256 = native.sha256, id = function() return store:random(16) end, schedule = schedule})
+    else
+        controller = durable_controller(store, registry, durable_config)
     end
     require("studio.jobs").mount(chat, {controller = controller, authenticate = authenticate, browser = true})
 
@@ -122,7 +126,7 @@ local function serve(path, port, remote_port, stop_file)
         on_listen = function(bound)
             store:recover()
             repository:recover()
-            for alias, name in pairs(fixtures.defaults) do
+            for alias, name in pairs(fixtures and fixtures.defaults or {}) do
                 local entry = assert(entries[name])
                 local description = json.decode(entry.manifest)
                 local pin = registry:resolve(alias, description.operation)
@@ -182,6 +186,7 @@ elseif arg[1] == "promote" then
     local path, alias, name = arg[2], arg[3], arg[4]
     assert(path and alias == "svm" and (name == "svm-a" or name == "svm-b"),
         "Usage: studio promote DATABASE svm svm-a|svm-b")
+    local entries = dofile("tests/fixtures/studio/model/loader.lua").load()
     local store = store_module.open(path)
     local ok, receipt = pcall(function()
         local registry = registry_module.new({digest = native.sha256, db = store.db})

@@ -144,10 +144,15 @@ function M.new(options)
             ctx:error(403, "Invalid origin or credentials")
             return nil
         end
-        local session = current(ctx)
+        local session, id = current(ctx)
         if not session then ctx:error(401, "Sign in required"); return nil end
         ctx.user = {id = session.user_id, username = session.username}
         ctx.session = session
+        local user_id = session.user_id
+        ctx._ws_revalidate = function()
+            local active = sessions:get(id)
+            return active ~= nil and active.user_id == user_id
+        end
         return true
     end
 

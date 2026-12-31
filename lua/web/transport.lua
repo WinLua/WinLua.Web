@@ -89,11 +89,11 @@ local function response_for(stream, timeout, method, state)
         for _, allowed in ipairs(settings.origins) do if supplied == allowed then return true end end
         return false
     end
-    function response:upgrade(settings)
+    function response:upgrade(settings, revalidate)
         assert(not self.started and state.websocket, "invalid upgrade")
         if state.is_stopping() then self:send(503, "Server draining.\n"); return nil end
         self.started, self.status = true, 101
-        local ws = require("web.websocket").accept(stream, state.key, settings, timeout, state.id)
+        local ws = require("web.websocket").accept(stream, state.key, settings, timeout, state.id, revalidate)
         self.finished = true
         if not ws then self.failed = true; return nil end
         state.ws = ws
@@ -155,8 +155,20 @@ local function handle(raw, app, options, authority, state)
     local connection = http.new(facade.wrap(raw), "server", 1.1)
     local stream = connection:get_next_incoming_stream(options.timeout)
     if not stream then return end
-    local h = stream:get_headers(options.timeout)
-    if not h then return end
+    stream.use_zlib = false
+    local h, _, code = stream:get_headers(options.timeout)
+    if not h then
+        if stream.peer_version and (code == facade.errno.EILSEQ or code == facade.errno.E2BIG) then
+            local method = stream.req_method
+            state.method = known_method[method] and method or "OTHER"
+            begin(state, app, state.method)
+            local response = response_for(stream, options.timeout, method, state)
+            state.response = response
+            if code == facade.errno.E2BIG then return response:send(431, "Request headers too large.\n") end
+            return response:send(400, "Bad request.\n")
+        end
+        return
+    end
     local method, target = h:get(":method"), h:get(":path")
     state.method = known_method[method] and method or "OTHER"
     local fields = collect_headers(h)
@@ -199,7 +211,7 @@ local function handle(raw, app, options, authority, state)
         if received > length then return response:send(400, "Invalid request body.\n") end
         parts[#parts + 1] = chunk
     end
-    local request = {id=state.id, websocket=state.websocket, method = method, target = target,
+    local request = {id=state.id, cancelled=not not state.is_stopping(), websocket=state.websocket, method = method, target = target,
         headers = fields, body = table.concat(parts)}
     state.request = request
     local ok = pcall(app.handle, app, request, response)
@@ -236,13 +248,16 @@ function M.serve(app, options)
         max_connections = integer(options.max_connections or 64, 1, 65535, "max_connections")
     }
     assert(type(settings.timeout) == "number" and settings.timeout > 0, "invalid timeout")
+    local grace = options.shutdown_grace or 1
+    assert(type(grace) == "number" and grace >= 0 and grace <= 30, "invalid shutdown_grace")
     local listener, err = socket.listen{host = host, port = port, backlog = 128}
     assert(listener, "listen failed: " .. tostring(err))
     assert(listener:listen())
     local _, bound_host, bound_port = listener:localname()
     local authority = (bound_host:find(":", 1, true) and "[" .. bound_host .. "]" or bound_host) .. ":" .. bound_port
     local queue, active = cq.new(), 0
-    local serial, stopping, sockets, logs = 0, false, {}, {}
+    local serial, stopping, sockets, logs, tasks = 0, false, {}, {}, {}
+    local shutdown_deadline
     local server_log = options.log and logging.new(options.log == true and {} or options.log)
     local function add_log(log)
         if log then logs[log] = true end
@@ -269,7 +284,7 @@ function M.serve(app, options)
     if next(logs) then
         queue:wrap(function()
             repeat
-                for log in pairs(logs) do log:drain(32) end
+                for log in pairs(logs) do log:drain(1) end
                 if stopping and active == 0 then
                     for log in pairs(logs) do log:discard() end
                     break
@@ -305,12 +320,19 @@ function M.serve(app, options)
                         sockets[raw] = state
                         return upgraded()
                     end
-                    queue:wrap(function()
-                        local ok = pcall(handle, raw, app, settings, authority, state)
+                    local function finish(ok, forced)
                         if not state.begun then begin(state, app, "OTHER") end
                         if state.ws then
                             local ws = state.ws
-                            if not ws.closed then ws:close(ok and 1000 or 1011) end
+                            local failed = not ok or state.handler_error
+                            if failed and not forced then
+                                local log = state.app and state.app._log or state.server_log
+                                if log then log:emit({event="websocket.error", level="error", id=state.id,
+                                    outcome="error"}) end
+                            end
+                            if forced then
+                                ws.closed, ws.code, ws.reason = true, 1006, ws.reason or "drain"
+                            elseif not ws.closed then ws:close(failed and 1011 or 1000) end
                             metric(state, "close", state.token)
                             local log = state.app and state.app._log or state.server_log
                             if log then log:emit({event="websocket.close", level="info", id=state.id,
@@ -318,10 +340,18 @@ function M.serve(app, options)
                             sockets[raw] = nil
                         end
                         local interrupted = state.response and state.response.started and not state.response.finished
-                        complete(state, interrupted and "aborted" or not ok and "error" or state.handler_error and "error" or nil)
+                        complete(state, forced and "aborted" or interrupted and "aborted" or not ok and "error" or state.handler_error and "error" or nil)
                         raw:close()
                         active = active - 1
+                    end
+                    local thread
+                    thread = coroutine.create(function()
+                        local ok = pcall(handle, raw, app, settings, authority, state)
+                        finish(ok, false)
+                        tasks[thread] = nil
                     end)
+                    tasks[thread] = {raw=raw, state=state, finish=finish}
+                    queue:attach(thread)
                 end
             elseif code ~= require("cq_native").timedout then
                 listener:close()
@@ -329,6 +359,10 @@ function M.serve(app, options)
             end
         end
         stopping = true
+        shutdown_deadline = cq.monotime() + grace
+        for _, task in pairs(tasks) do
+            if task.state.request then task.state.request.cancelled = true end
+        end
         if app and app._health then pcall(app._health.drain, app._health, true) end
         for _, site in pairs(https_sites or {}) do
             if site.app._health then pcall(site.app._health.drain, site.app._health, true) end
@@ -338,11 +372,41 @@ function M.serve(app, options)
             raw:close()
         end
         listener:close()
-        -- Existing handlers remain scheduled until they finish.
+        -- The outer controller allows existing work to drain for a bounded time.
     end)
-    local ok, failure = queue:loop()
+    local ok, failure = true
+    while not stopping and ok do ok, failure = queue:step(0.1) end
+    if ok and stopping then
+        local left = shutdown_deadline - cq.monotime()
+        if left > 0 then ok, failure = queue:loop(left) end
+    end
     listener:close()
+    -- Detach all native scheduler references before closing suspended Lua threads.
     queue:close()
+    for thread, task in pairs(tasks) do
+        if task.state.request then task.state.request.cancelled = true end
+        task.raw:close()
+        coroutine.close(thread)
+        task.finish(false, true)
+    end
+    if next(logs) then
+        -- Drain terminal events after forced retirement using the bounded sink scheduler.
+        local drain = cq.new()
+        drain:wrap(function()
+            local deadline = cq.monotime() + 0.1
+            repeat
+                local count = 0
+                for log in pairs(logs) do
+                    if cq.monotime() >= deadline then return end
+                    count = count + log:drain(1)
+                end
+                if count == 0 then return end
+            until false
+        end)
+        drain:loop(0.1)
+        drain:close()
+        for log in pairs(logs) do log:discard() end
+    end
     assert(ok, failure)
 end
 

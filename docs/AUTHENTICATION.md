@@ -50,8 +50,10 @@ before calling the hook. The hook requires an Origin, rejects mixed bearer
 and cookie credentials, checks the current session and sets the same context
 fields as `auth.required`. It returns true on success and sends a denial
 response before returning nil on failure. Do not put CSRF tokens in URLs.
-Recheck `auth:valid(ctx)` before privileged messages and close the connection
-when the session expires or is revoked. Non-browser bearer clients require
+The framework checks the original cookie session before sending or delivering
+an application message and closes with code 1008 if it has expired or been
+revoked. Check `auth:valid(ctx)` again before a privileged action if the
+handler may have yielded since receiving the message. Non-browser bearer clients require
 an explicitly enabled no-Origin policy and their own key verifier. Studio's
 API keys use `examples.remote.repository:authenticate` and the separate
 `examples.remote.access` adapter. Keys expire and can be revoked independently

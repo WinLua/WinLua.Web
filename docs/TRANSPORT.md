@@ -1,12 +1,17 @@
 # HTTP transport
 
-`web.transport.serve(app, options)` runs a cqueues-n scheduler until the
-listener stops and all accepted handlers complete. Each connection serves one
+`web.transport.serve(app, options)` runs a cqueues-n scheduler through
+listener shutdown and handler drain. Each connection serves one
 request and closes. The default bind is 127.0.0.1:8080. IPv6 loopback ::1 is
 also supported. Port 0 requests an ephemeral port. `on_listen(port)` runs
 after binding. `should_stop()` is checked at most every 100 ms while
-accepting. Existing handlers drain using their I/O timeouts. Application code
-that waits indefinitely must provide its own cancellation or deadline.
+accepting. On shutdown existing requests are marked cancelled and upgraded
+sockets are closed. Existing handlers have `shutdown_grace` seconds (default
+1, range 0–30) to finish. At expiry the transport detaches its scheduler,
+closes remaining suspended handler coroutines and runs their deferred cleanup.
+Application code can check `ctx.cancelled` during the grace period and should
+use deadlines for independent work. Synchronous blocking native calls and
+non-yielding Lua code cannot be interrupted by the cooperative scheduler.
 
 Options include `host`, `port`, `max_connections` (64), `max_body`
 (1048576 bytes), and `timeout` (5 seconds). Requests require the exact bound
@@ -14,6 +19,13 @@ Host authority, and an Origin header, when present, must match the HTTP
 origin. Transfer-Encoding requests are rejected. Content-Length framing is
 required for request bodies. Header lines are limited to 8192 bytes, with
 lua-http's 100-header limit. Responses support strings or incremental chunks.
+Each header section is additionally limited to 65536 bytes, including its
+terminating CRLF. HTTP lines require CRLF. Field names must be ASCII tokens,
+and field values exclude control bytes other than horizontal tab. Duplicate
+Content-Length fields and combinations of Content-Length and Transfer-Encoding
+are rejected. The client accepts only a single chunked transfer coding.
+When a request line has been parsed, the transport returns 400 for invalid
+headers or 431 for a reached header limit, then closes the connection.
 A failed response write returns false. Once headers have started, errors close
 the connection without sending another response.
 
@@ -76,8 +88,10 @@ cancellation.
 
 Application-owned resources can be released with `ctx:defer(function()
 resource:close() end)` after acquisition. The callback runs when the route
-returns or fails, including after the WebSocket handler exits. Arrange
-application cancellation for work that can outlive a socket read.
+returns or fails, including after the WebSocket handler exits or its suspended
+coroutine is closed at shutdown. Callbacks run once in reverse registration
+order. Forced cleanup cannot yield. A handler or cleanup failure closes an open
+WebSocket with code 1011 and emits one `websocket.error` event.
 
 TLS termination and WSS qualification belong to the local reverse proxy.
 Trust forwarded scheme and host only from an explicitly trusted proxy peer,

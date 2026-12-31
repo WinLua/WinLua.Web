@@ -155,7 +155,7 @@ async function sidebarChecks(browser, url, password) {
 async function studioSidebarChecks(browser, root, lua, password) {
     const db = path.join(root, "studio.db");
     const services = [];
-    const env = {...process.env, WEB_CHAT_SIDEBAR_TRIAL: "1"};
+    const env = {...process.env, WEB_CHAT_SIDEBAR_TRIAL: "1", WEB_STUDIO_FIXTURE_MODE: "1"};
     delete env.WEB_STUDIO_DURABLE_CONFIG;
     execFileSync(lua, ["bootstrap.lua", "examples/chat/account.lua", db, "tester"], {input: password + "\n"});
     const listen = async (file, args, name) => {

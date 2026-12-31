@@ -1,4 +1,5 @@
 local json = require("web.json")
+local trace_projection = require("studio.trace")
 local M = {}
 local function fail(n,s) return nil,n,s end
 local function safe(s) return type(s)=="string" and #s<=96 and s:match("^[%w][%w_.-]*$") end
@@ -66,7 +67,7 @@ function M.new(o)
                 for k,v in pairs(expected.model) do assert(result.model[k]==v,"Result model mismatch") end
                 out.actual_backend=result.execution.backend
                 out.deployment_id=result.execution.deployment_id
-                out.execution=result.execution
+                out.execution=trace_projection.execution(result.execution)
                 local seen={}
                 for _,d in ipairs(assert(result.artifacts)) do
                     assert(not seen[d.name],"Duplicate result artifact")
@@ -81,7 +82,7 @@ function M.new(o)
                             and build.backend==result.execution.backend and build.runtime==result.execution.runtime
                             and build.deployment_id==result.execution.deployment_id and hex(build.program_sha256),
                             "Serving build mismatch")
-                        out.serving_build=build
+                        out.serving_build=trace_projection.serving_build(build)
                     end
                     if d.name=="output.json" then
                         out.outputs[#out.outputs+1]={name=d.name,media_type=d.media_type,length=d.length,digest=d.sha256}
@@ -136,15 +137,21 @@ function M.new(o)
             or media~="application/json" then return fail(400,"Invalid input") end
         if sha(bytes)~=digest then return fail(422,"Input digest mismatch") end
         if not row(scope,job) then return fail(404,"Job not found") end
-        local d=cas(bytes,name,media)
         local result,status,msg
         db:transaction(function()
             local r=row(scope,job)
+            if not r then status,msg=404,"Job not found"; return end
             local inputs=decode(r.inputs)
-            if r.outbound and (not inputs[name] or inputs[name].sha256~=digest) then
-                status,msg=409,"Submitted inputs are immutable"; return
+            if r.outbound then
+                if not inputs[name] or inputs[name].sha256~=digest then
+                    status,msg=409,"Submitted inputs are immutable"; return
+                end
+                result=view(r)
+                return
             end
-            inputs[name]=d
+            if not inputs[name] or inputs[name].sha256~=digest then
+                inputs[name]=cas(bytes,name,media)
+            end
             db:exec("UPDATE studio_jobs SET inputs=? WHERE id=?", {json.encode(inputs),job})
             result=view(row(scope,job))
         end)

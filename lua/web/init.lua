@@ -108,7 +108,10 @@ local function fields_with_defaults(fields, mime)
 end
 
 local Context = {}
-Context.__index = Context
+Context.__index = function(self, key)
+    if key == "cancelled" then return self.request.cancelled or false end
+    return Context[key]
+end
 function Context:defer(fn)
     assert(type(fn) == "function")
     self._cleanup[#self._cleanup+1] = fn
@@ -254,7 +257,7 @@ function App:ws(path, authorize, handler, options)
             if not ctx.response.started then return ctx:error(403, "Forbidden.\n") end
             return
         end
-        local ws = ctx.response:upgrade(settings)
+        local ws = ctx.response:upgrade(settings, ctx._ws_revalidate)
         if ws then return handler(ctx, ws) end
     end})
     return self
@@ -264,7 +267,7 @@ function App:handle(req, res)
     self._sequence = self._sequence + 1
     local started = self._clock()
     local id = req.id or ("%x-%x"):format(math.floor(started * 1000000), self._sequence)
-    local ctx = setmetatable({cancelled=false, services=self.services, params={}, query={}, request=req, response=res,
+    local ctx = setmetatable({services=self.services, params={}, query={}, request=req, response=res,
         _cleanup={}, _render=self._render, _log=self._log, id=id}, Context)
     local function dispatch()
         if req.target:find("#", 1, true) then error(bad_input, 0) end
@@ -311,11 +314,18 @@ function App:handle(req, res)
         end
         return run(1)
     end
-    local ok, err = xpcall(dispatch, function(e) return e end)
-    for i=#ctx._cleanup,1,-1 do
-        local clean = pcall(ctx._cleanup[i])
-        if not clean and ok then ok, err = false, "cleanup failed" end
+    local function cleanup()
+        local success = true
+        while #ctx._cleanup > 0 do
+            local fn = table.remove(ctx._cleanup)
+            if not pcall(fn) then success = false end
+        end
+        return success
     end
+    -- A closed suspended coroutine must release resources as well.
+    local guard <close> = setmetatable({}, {__close=cleanup})
+    local ok, err = xpcall(dispatch, function(e) return e end)
+    if not cleanup() and ok then ok, err = false, "cleanup failed" end
     if self._logger then
         pcall(self._logger, {id=id, method=req.method, elapsed=self._clock()-started, ok=ok})
     end

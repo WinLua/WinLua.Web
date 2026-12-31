@@ -59,10 +59,16 @@ local function write(self, opcode, data, timeout)
     else prefix = prefix .. string.char(127) .. string.pack(">I8", n) end
     return self.socket:xwrite(prefix .. data, "n", timeout or self.timeout)
 end
+local function authorized(self)
+    if self.closed then return false end
+    if not self.revalidate or self.revalidate() == true then return true end
+    self:close(1008)
+    return false
+end
 function WS:send(data, opcode)
     assert(type(data) == "string" and #data <= self.max_message, "invalid message")
     assert(opcode == nil or opcode == "text" or opcode == "binary", "invalid opcode")
-    if self.closed then return false end
+    if not authorized(self) then return false end
     if opcode ~= "binary" then assert(utf8.len(data), "invalid UTF-8") end
     local ok = write(self, opcode == "binary" and 2 or 1, data)
     if not ok then self.closed, self.code, self.reason = true, 1006, "disconnect" end
@@ -76,7 +82,7 @@ function WS:close(code)
         and code ~= 1015)
     self.closed = true
     self.reason = self.reason or ({[1002]="protocol", [1007]="invalid_text",
-        [1009]="limit", [1011]="error", [1006]="disconnect"})[code] or "closed"
+        [1008]="authorization", [1009]="limit", [1011]="error", [1006]="disconnect"})[code] or "closed"
     if code ~= 1006 then pcall(write, self, 8, string.pack(">I2", code), math.min(self.timeout, 1)) end
     self.code = code
 end
@@ -94,7 +100,7 @@ local function read(self, n, deadline)
     return s
 end
 function WS:receive()
-    if self.closed then return nil end
+    if not authorized(self) then return nil end
     local deadline = cq.monotime() + self.idle
     local chunks, size, fragments, kind = {}, 0, 0, nil
     while true do
@@ -134,6 +140,7 @@ function WS:receive()
         local key = read(self, 4, deadline)
         local data = key and read(self, n, deadline)
         if not data then abort(self); return nil end
+        if not authorized(self) then return nil end
         local blocks = {}
         for offset=1,#data,4096 do
             local decoded = {}
@@ -163,7 +170,7 @@ function WS:receive()
         end
     end
 end
-function M.accept(stream, key, options, timeout, id)
+function M.accept(stream, key, options, timeout, id, revalidate)
     local digest = require "openssl.digest"
     local h = headers.new()
     h:append(":status", "101")
@@ -174,7 +181,7 @@ function M.accept(stream, key, options, timeout, id)
     local ok = stream:write_headers(h, false, timeout)
     if not ok then return nil end
     local sock = stream.connection:take_socket()
-    return setmetatable({socket=sock, timeout=timeout, idle=options.idle_timeout,
+    return setmetatable({socket=sock, timeout=timeout, idle=options.idle_timeout, revalidate=revalidate,
         max_message=options.max_message, max_fragments=options.max_fragments}, WS)
 end
 return M

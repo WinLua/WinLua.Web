@@ -13,7 +13,9 @@ local sqlite=require("web.sqlite")
 local db=sqlite.open(scratch.."/studio.sqlite")
 local blobs={}
 local store={}
+local puts=0
 function store:put(path,name,media)
+    puts=puts+1
     local f=assert(io.open(path,"rb")); local bytes=f:read("*a"); f:close()
     local h=sha(bytes)
     local target=scratch.."/blob-"..h
@@ -63,7 +65,13 @@ local _,lookup_status=c:get("bob",j.id)
 local _,output_status=c:output("bob",j.id,"output.json")
 local _,trace_status=c:trace("bob",j.id)
 assert(lookup_status==404 and output_status==404 and trace_status==404 and calls==before)
-assert(not c:upload("alice",j.id,"input.json","other","application/json",sha("other")))
+local previous_puts=puts
+local _,rejected=c:upload("alice",j.id,"input.json","other","application/json",sha("other"))
+assert(rejected==409 and puts==previous_puts)
+assert(c:upload("alice",j.id,"input.json","input","application/json",sha("input")))
+local _,denied=c:upload("bob",j.id,"input.json","other","application/json",sha("other"))
+local _,invalid=c:upload("alice",j.id,"input.json","other","application/json",sha("input"))
+assert(denied==404 and invalid==422 and puts==previous_puts)
 local sent=wire
 assert(#sent.inputs==8 and sent.model.sha256==sha("model") and sent.model.version==sha("model")
     and sent.model.native_model_version=="sha256:"..sha("model") and sent.profile=="cpu-svm")

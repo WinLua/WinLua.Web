@@ -6,6 +6,9 @@ local http = require("http.h1_connection")
 local headers = require("http.headers")
 
 local M = {}
+local DEFAULT_MAX_BYTES = 1024 * 1024
+local MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+local MAX_INFORMATIONAL_RESPONSES = 8
 local Response = {}
 Response.__index = Response
 
@@ -20,18 +23,39 @@ function Response:close()
 end
 Response.__close = Response.close
 
-function Response:read_chunk()
-    local chunk, failure = self.stream:get_next_chunk(remaining(self.deadline))
-    if failure then error(failure, 2) end
+local function byte_limit(value)
+    assert(math.type(value) == "integer" and value >= 0 and value <= MAX_RESPONSE_BYTES,
+        "invalid HTTP response byte limit")
+    return value
+end
+
+local function response_too_large(self)
+    self:close()
+    error("HTTP response too large", 0)
+end
+
+local function read_chunk(self, requested)
+    local available = math.min(self.max_bytes - self.received, requested)
+    if self.length and self.length - self.received > available then response_too_large(self) end
+    self.facade:set_body_limit(available)
+    local chunk, failure, code = self.stream:get_next_chunk(remaining(self.deadline))
+    if code == facade.errno.E2BIG or (chunk and #chunk > available) then response_too_large(self) end
+    if failure then self:close(); error(failure, 2) end
+    if chunk then self.received = self.received + #chunk end
     return chunk
 end
 
+function Response:read_chunk()
+    return read_chunk(self, self.max_bytes)
+end
+
 function Response:read_all(max_bytes)
-    max_bytes = max_bytes or 1024 * 1024
+    max_bytes = max_bytes == nil and self.max_bytes or byte_limit(max_bytes)
     local chunks, length = {}, 0
-    for chunk in self.read_chunk, self do
+    while true do
+        local chunk = read_chunk(self, max_bytes - length)
+        if not chunk then break end
         length = length + #chunk
-        assert(length <= max_bytes, "HTTP response too large")
         chunks[#chunks + 1] = chunk
     end
     return table.concat(chunks)
@@ -46,6 +70,9 @@ function M.open(options)
         and not path:find("[%c%s#]"), "invalid HTTP path")
     local body = options.body
     assert(body == nil or type(body) == "string", "invalid HTTP body")
+    local max_bytes = options.max_bytes == nil and DEFAULT_MAX_BYTES or byte_limit(options.max_bytes)
+    local timeout = options.timeout or 10
+    assert(type(timeout) == "number" and timeout > 0 and timeout < math.huge, "invalid HTTP timeout")
 
     local request = headers.new()
     request:append(":method", method)
@@ -63,7 +90,7 @@ function M.open(options)
         request:append(name, value)
     end
 
-    local deadline = cq.monotime() + (options.timeout or 10)
+    local deadline = cq.monotime() + timeout
     local raw, code = socket.connect({host = host, port = port})
     assert(raw, "HTTP connection failed: " .. tostring(code))
     local ok, response = pcall(function()
@@ -71,15 +98,20 @@ function M.open(options)
         local connected, failure = raw:connect(remaining(deadline))
         assert(connected, "HTTP connection failed: " .. tostring(failure))
         assert(raw:setnodelay(true))
-        local connection = http.new(facade.wrap(raw), "client", 1.1)
+        local reader = facade.wrap(raw, {role = "client"})
+        local connection = http.new(reader, "client", 1.1)
         local stream = assert(connection:new_stream())
+        stream.use_zlib = false
         local empty = body == nil or #body == 0
         assert(stream:write_headers(request, empty, remaining(deadline)))
         if not empty then assert(stream:write_chunk(body, true, remaining(deadline))) end
         local h = assert(stream:get_headers(remaining(deadline)))
         local status = assert(tonumber(h:get(":status")), "invalid HTTP response status")
+        local informational = 0
         while status >= 100 and status < 200 do
             assert(status ~= 101, "HTTP protocol upgrades are unsupported")
+            informational = informational + 1
+            assert(informational <= MAX_INFORMATIONAL_RESPONSES, "Too many informational HTTP responses")
             h = assert(stream:get_headers(remaining(deadline)))
             status = assert(tonumber(h:get(":status")), "invalid HTTP response status")
         end
@@ -89,8 +121,18 @@ function M.open(options)
                 fields[name] = fields[name] and (fields[name] .. ", " .. value) or value
             end
         end
+        local length
+        if method == "HEAD" or status == 204 or status == 304 then
+            length = 0
+        elseif fields["content-length"] then
+            local value = fields["content-length"]
+            assert(value:match("^%d+$"), "invalid HTTP response content length")
+            length = tonumber(value)
+            assert(math.type(length) == "integer" and length <= max_bytes, "HTTP response too large")
+        end
         return setmetatable({status = status, headers = fields, socket = raw,
-            stream = stream, deadline = deadline}, Response)
+            stream = stream, facade = reader, deadline = deadline, length = length,
+            max_bytes = max_bytes, received = 0}, Response)
     end)
     if not ok then
         raw:close()
@@ -100,8 +142,15 @@ function M.open(options)
 end
 
 function M.request(options, max_bytes)
+    if max_bytes ~= nil then
+        local request = {}
+        for key, value in pairs(options) do request[key] = value end
+        request.max_bytes = math.min(byte_limit(max_bytes),
+            request.max_bytes == nil and MAX_RESPONSE_BYTES or byte_limit(request.max_bytes))
+        options = request
+    end
     local response <close> = M.open(options)
-    return {status = response.status, headers = response.headers, body = response:read_all(max_bytes)}
+    return {status = response.status, headers = response.headers, body = response:read_all()}
 end
 
 return M
