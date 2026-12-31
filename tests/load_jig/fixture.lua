@@ -1,6 +1,8 @@
 local web = require "web"
 local json = require "web.json"
 local sqlite = require "web.sqlite"
+local cq = require "cqueues"
+local timing_enabled = os.getenv("WEB_SQLITE_TIMING") == "1"
 local M = {}
 local Fixture = {}
 Fixture.__index = Fixture
@@ -48,7 +50,7 @@ function M.open(options)
         end)
     end)
     if not ok then db:close(); error(err, 0) end
-    local self = setmetatable({db=db, id=options.id, rows=options.rows}, Fixture)
+    local self = setmetatable({db=db, id=options.id, rows=options.rows, timings={}}, Fixture)
     local app = web.new()
     self.app = app
     app:post("/json", function(ctx)
@@ -59,13 +61,17 @@ function M.open(options)
     app:get("/db/read", function(ctx)
         local bucket = tonumber(ctx.query.bucket)
         if not integer(bucket, 1, 16) then return ctx:json({error="invalid bucket"}, 400) end
+        local request_id = tonumber(ctx.query.sample)
+        local trace <close> = request_id and self:time_sql("read", request_id)
         local aggregate = db:query("SELECT count(*) AS count, coalesce(sum(length(payload)),0) AS bytes FROM seed WHERE bucket=?", {bucket})[1]
         local page = db:query("SELECT id,bucket,payload FROM seed WHERE bucket=? ORDER BY id LIMIT 16", {bucket})
         return ctx:json({app=self.id, bucket=bucket, aggregate=aggregate, rows=json.array(page)})
     end)
     app:post("/db/write", function(ctx)
+        local began = timing_enabled and cq.monotime()
         local value, failure = input(ctx)
         if not value then return failure end
+        local trace <close> = timing_enabled and self:time_sql("write", value.id, (cq.monotime() - began) * 1000)
         local record = db:transaction(function(tx)
             local _, seq = tx:exec("INSERT INTO journal(request_id,payload,raw_json) VALUES (?,?,?)",
                 {value.id, value.payload, ctx.request.body})
@@ -77,6 +83,13 @@ function M.open(options)
     return self
 end
 
+function Fixture:time_sql(route, request, decode_ms)
+    if os.getenv("WEB_SQLITE_TIMING") ~= "1" then return nil end
+    local timing = {route=route, request=request, decode_ms=decode_ms}
+    self.timings[#self.timings + 1] = timing
+    return self.db:time_sql(timing)
+end
+
 function Fixture:verify()
     local db = self.db
     local integrity = db:query("PRAGMA integrity_check")[1].integrity_check
@@ -85,9 +98,14 @@ function Fixture:verify()
         coalesce(sum(length(CAST(raw_json AS BLOB))),0) AS bytes,
         coalesce(sum(length(CAST(payload AS BLOB))),0) AS payload_bytes FROM journal]])[1]
     local writes = db:query("SELECT writes FROM counters WHERE singleton=1")[1].writes
+    local database = db:query("PRAGMA database_list")[1]
+    local mode = db:query("PRAGMA journal_mode")[1].journal_mode
+    local synchronous = db:query("PRAGMA synchronous")[1].synchronous
     assert(integrity == "ok" and count == self.rows and journal.n == writes)
+    assert(database.name == "main" and #database.file > 0 and mode == "wal")
     return {id=self.id, rows=count, writes=writes, journal_bytes=journal.bytes,
-        payload_bytes=journal.payload_bytes, integrity=integrity}
+        payload_bytes=journal.payload_bytes, integrity=integrity, journal_mode=mode,
+        synchronous=synchronous, timings=json.array(self.timings)}
 end
 
 function Fixture:close()

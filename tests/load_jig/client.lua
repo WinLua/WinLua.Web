@@ -121,11 +121,13 @@ local function verify(op, app, id, response, body, payload, items)
     end
 end
 
-local function perform(op, app, id)
+local timing_enabled = os.getenv("WEB_SQLITE_TIMING") == "1"
+local function perform(op, app, id, timed)
     local body, payload, items
     if op ~= "read" then body, payload, items = data.message(id, bytes) end
     local path = op == "read" and ("/db/read?bucket=" .. ((id-1)%4+1))
         or (op == "json" and "/json" or "/db/write")
+    if timing_enabled and timed and op == "read" then path = path .. "&sample=" .. id end
     local status, response = request(authority(app), body and "POST" or "GET", path, body, nil,
         math.max(bytes + 1024, (row_bytes + 256) * 16 + 1024))
     local valid, failure
@@ -146,10 +148,11 @@ local function finish_metric(m)
     m.p50_ms, m.p95_ms, m.p99_ms = percentile(.50), percentile(.95), percentile(.99)
     m.latency = nil
 end
+local request_timings = {}
 local function measured(op, app, id)
     local m = stats[op]
     local started = cq.monotime()
-    local ok, status, valid, sent, received, payload_size, failure = pcall(perform, op, app, id)
+    local ok, status, valid, sent, received, payload_size, failure = pcall(perform, op, app, id, true)
     local elapsed = cq.monotime() - started
     if ok then
         local code = tostring(status)
@@ -160,6 +163,9 @@ local function measured(op, app, id)
     if ok and status == 200 and valid then
         m.completed = m.completed + 1
         m.latency[#m.latency+1] = elapsed
+        if timing_enabled and op ~= "json" then
+            request_timings[#request_timings+1] = {route=op, app=app, request=id, http_ms=elapsed*1000}
+        end
         if op == "write" then
             writes[app] = writes[app] + 1
             write_bytes[app] = write_bytes[app] + sent
@@ -257,7 +263,8 @@ loop:wrap(function()
     result = {elapsed_seconds=elapsed, scheduling_seconds=scheduled_elapsed,
         rate=rate, seconds=seconds, payload_bytes=bytes, apps=apps, rows=rows,
         row_bytes=row_bytes, operations=stats, writes=writes, write_bytes=write_bytes,
-        write_payload_bytes=payload_bytes, studio=studio_stats, studio_completed_in_window=studio_completed}
+        write_payload_bytes=payload_bytes, studio=studio_stats, studio_completed_in_window=studio_completed,
+        request_timings=timing_enabled and json.array(request_timings) or nil}
 end)
 local ok, failure = loop:loop()
 loop:close()
