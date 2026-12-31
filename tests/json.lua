@@ -25,3 +25,16 @@ for _, input in ipairs(invalid) do
 end
 assert(not pcall(decode, nil))
 assert(not pcall(decode, string.rep("[", 66) .. "0" .. string.rep("]", 66)))
+
+local integers = decode("[9223372036854775807,-9223372036854775808,9007199254740993]")
+for _, integer in ipairs(integers) do assert(math.type(integer) == "integer") end
+assert(integers[1] == math.maxinteger and integers[2] == math.mininteger and integers[3] == 9007199254740993)
+local numbers = decode("[ \t-0,\r-0.0,\n1E+2,1e-2 ]")
+assert(math.type(numbers[1]) == "integer" and 1/numbers[2] == -math.huge)
+assert(numbers[3] == 100 and numbers[4] == 0.01)
+assert(not pcall(decode, '{"a":null,"\\u0061":0}'))
+assert(not pcall(decode, '{"\\ud83d\\ude42":0,"🙂":1}'))
+for _, input in ipairs({"-01", "1e+", "1e--1", "1.e2", "\v0", "0\f",
+                        '"' .. string.char(0xf0, 0x80, 0x80, 0x80) .. '"'}) do
+    assert(not pcall(decode, input), "expected invalid JSON")
+end
