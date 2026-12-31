@@ -19,9 +19,11 @@ function M.fake()
     end}
 end
 function M.gguf(slots)
-    local model=require("torch").inference.open_gguf(assert(os.getenv("WEB_GGUF"),"Set WEB_GGUF"))
+    local inference=require("torch").inference
+    local model=inference.open_gguf(assert(os.getenv("WEB_GGUF"),"Set WEB_GGUF"))
     local worker=model:batch(slots,2,false,false)
-    return {model=model,submit_messages=function(_,messages,limit)
+    return {model=model,subscribe=require("web.generation_wait").configure(inference.supports_wakeup),
+        submit_messages=function(_,messages,limit)
         return worker:submit_messages(messages,limit)
     end}
 end

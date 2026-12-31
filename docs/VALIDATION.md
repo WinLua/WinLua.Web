@@ -71,3 +71,18 @@ slots. No multi-process coordination, encrypted transcript storage or
 external authentication. Dependency redistribution review, Xrepo packaging,
 CycloneDX evidence and other platforms are still open. No release or
 hosted deployment is implied by these checks.
+
+## Shared RTX inference results
+
+The private results index links the RTX 4000 Ada comparison of buffered
+and incremental Qwen tool streaming at 8 and 16 slots with a 4K context.
+It includes first-call latency, throughput, tool-call parity, disconnect
+checks, raw traces, and replay scripts. The earlier context-capacity and
+CPU/GPU wake-up sweeps are linked there too.
+
+From a worker with benchmark-storage credentials, read the index with
+
+```sh
+aws --endpoint-url https://nyc3.digitaloceanspaces.com s3 cp \
+  s3://winlua-torch-n-test-data/torch-n/0.9.0-rc1/openai-serving/qwen-tool-streaming-index-4efa9f38a7941e8a9ce31c28e08515f0f056e81894c9fb3f0d8e2a8d560bebb1.md -
+```

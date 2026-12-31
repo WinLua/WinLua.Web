@@ -23,6 +23,11 @@ target("web_native")
     elseif is_plat("windows") then
         add_links("lua55")
     else
+        local lua_libdir = os.getenv("WEB_LUA_LIBDIR")
+        if lua_libdir then
+            add_linkdirs(lua_libdir)
+            add_links("lua55")
+        end
         add_syslinks("pthread")
     end
 target_end()

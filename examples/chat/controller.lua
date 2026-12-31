@@ -54,6 +54,8 @@ function M.mount(app,auth,limit)
             local ticket=model:submit_messages(history,96)
             if not ticket then return "busy" end
             job.ticket=ticket
+            local subscription=model.subscribe and model.subscribe(ticket)
+            if subscription then ctx:defer(function() subscription:close() end) end
             if job.stop or not auth:valid(ctx) or not ctx:start() then return "interrupted" end
             local deadline=cq.monotime()+120
             while not job.stop and auth:valid(ctx) and cq.monotime()<deadline do
@@ -67,7 +69,14 @@ function M.mount(app,auth,limit)
                     parts[#parts+1]=chunk
                 end
                 if done then return "complete" end
-                if not chunk then cq.sleep(0.001) end
+                if not chunk then
+                    if subscription then
+                        local _,reason=subscription:wait(math.max(0,math.min(1,deadline-cq.monotime())))
+                        if reason=="closed" then return "interrupted" end
+                    else
+                        cq.sleep(0.001)
+                    end
+                end
             end
             return "interrupted"
         end
@@ -107,11 +116,15 @@ function M.mount(app,auth,limit)
             local job=active[ctx.user.id.."/"..ctx.params.id]
             if not job or job.key~=ctx:form().request_id then return ctx:error(404,"No matching reply.") end
             job.stop=true
+            if job.ticket then job.ticket:close() end
             return ctx:json({ok=true})
         end)
         routes:delete("/:id",function(ctx)
             local job=active[ctx.user.id.."/"..ctx.params.id]
-            if job then job.stop=true end
+            if job then
+                job.stop=true
+                if job.ticket then job.ticket:close() end
+            end
             if not store:delete(ctx.user.id,ctx.params.id) then return ctx:error(404,"Chat not found.") end
             return ctx:json({ok=true})
         end)

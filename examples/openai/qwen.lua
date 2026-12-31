@@ -107,33 +107,84 @@ function M.format(messages, tools)
     return table.concat(out)
 end
 
-function M.parse(text, tools)
-    assert(type(text) == "string" and utf8.len(text), "invalid model output")
-    local names = definitions(tools)
-    local calls, pos, first = {}, 1, nil
+local opening, closing = "<tool_call>", "</tool_call>"
+
+local function validate_call(text, names)
+    local record = json.decode(text)
+    assert(object(record) and type(record.name) == "string" and names[record.name], "unknown or invalid tool")
+    assert(object(record.arguments), "tool arguments must be a JSON object")
+    for key in pairs(record) do assert(key == "name" or key == "arguments", "unexpected tool call field") end
+    return {name = record.name, arguments = json.encode(record.arguments)}
+end
+
+local Parser = {}
+Parser.__index = Parser
+
+local function append(parser, bytes)
+    if parser.state == "between" then
+        assert(bytes:match("^%s*$"), "unexpected text after tool call")
+    elseif bytes ~= "" then
+        parser.parts[#parser.parts + 1] = bytes
+    end
+end
+
+local function take(parser)
+    local text = table.concat(parser.parts)
+    parser.parts = {}
+    return text
+end
+
+local function prose(parser)
+    local text = take(parser)
+    assert(utf8.len(text), "invalid model output")
+    return text
+end
+
+function Parser:feed(text, final)
+    assert(type(text) == "string" and self.state ~= "finished", "invalid model output")
+    text = self.tail .. text
+    local pos, prefix, calls = 1, nil, nil
     while true do
-        local a, b = text:find("<tool_call>", pos, true)
-        local stray = text:find("</tool_call>", pos, true)
-        assert(not stray or a and a < stray, "unexpected tool closing tag")
-        if not a then
-            assert(not text:find("<tool_call", pos, true) and not text:find("</tool_call", pos, true), "incomplete tool call")
+        local open_start, open_end = text:find(opening, pos, true)
+        local close_start, close_end = text:find(closing, pos, true)
+        if open_start and (not close_start or open_start < close_start) then
+            assert(self.state ~= "call", "malformed tool call")
+            append(self, text:sub(pos, open_start - 1))
+            if self.state == "prefix" then prefix = prose(self):gsub("%s+$", "") end
+            self.state, pos = "call", open_end + 1
+        elseif close_start then
+            assert(self.state == "call", "unexpected tool closing tag")
+            append(self, text:sub(pos, close_start - 1))
+            calls = calls or {}
+            calls[#calls + 1] = validate_call(take(self), self.names)
+            self.state, pos = "between", close_end + 1
+        else
             break
         end
-        assert(not text:sub(pos, a-1):find("<tool_call", 1, true), "malformed tool call")
-        if not first then first = a else assert(text:sub(pos, a-1):match("^%s*$"), "unexpected text between tool calls") end
-        local close, finish = text:find("</tool_call>", b+1, true)
-        assert(close, "incomplete tool call")
-        local record = json.decode(text:sub(b+1, close-1))
-        assert(object(record) and type(record.name) == "string" and names[record.name], "unknown or invalid tool")
-        assert(object(record.arguments), "tool arguments must be a JSON object")
-        for key in pairs(record) do assert(key == "name" or key == "arguments", "unexpected tool call field") end
-        calls[#calls+1] = {name=record.name, arguments=json.encode(record.arguments)}
-        pos = finish + 1
     end
-    if first then
-        assert(text:sub(pos):match("^%s*$"), "unexpected text after tool call")
-        return text:sub(1, first-1):gsub("%s+$", ""), calls
+    if final then
+        assert(self.state ~= "call", "incomplete tool call")
+        append(self, text:sub(pos))
+        if self.state == "prefix" then prefix = prose(self) end
+        self.state, self.tail = "finished", ""
+    else
+        -- Keep enough trailing bytes for a delimiter split across pieces.
+        local boundary = math.max(pos - 1, #text - #closing + 1)
+        append(self, text:sub(pos, boundary))
+        self.tail = text:sub(boundary + 1)
     end
-    return text, calls
+    return prefix, calls
 end
+
+function M.stream_parse(tools)
+    local names = definitions(tools)
+    return setmetatable({names = names, state = "prefix", tail = "", parts = {}}, Parser)
+end
+
+function M.parse(text, tools)
+    assert(type(text) == "string" and utf8.len(text), "invalid model output")
+    local prefix, calls = M.stream_parse(tools):feed(text, true)
+    return prefix or "", calls or {}
+end
+
 return M

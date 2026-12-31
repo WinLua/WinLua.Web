@@ -17,9 +17,12 @@ builds. The bootstrap reads these variables without installing anything.
 | WEB_HTTP_ROCKS | Lua 5.5 tree with fifo, LPeg and lpeg_patterns under share or lib |
 | WEB_LUA | Lua 5.5.1 executable, defaults to lua |
 | WEB_LUA_INCLUDE | Lua C header directory for the optional native module |
+| WEB_LUA_LIBDIR | Directory with the matching WinLua `liblua55.so` for Linux runtimes that embed Lua |
 | WEB_SODIUM_PREFIX, WEB_SQLITE_PREFIX | Optional prefixes containing include and lib directories |
 | WEB_THLUA, TORCH_N_MODULES | Torch-N executable with libllama and its matching module tree |
 | WEB_GGUF | Local instruct GGUF with a supported chat template |
+| WEB_GENERATION_WAKEUP | `auto` by default, `timer` for polling, or `wake` to require readiness notifications |
+| WEB_OPENAI_TOOL_STREAM | `incremental` by default for Qwen, or `buffered` for end-of-response delivery |
 
 Run commands from the repository root. For the minimal site, only the
 HTTP dependencies and XMake are needed.
@@ -39,6 +42,9 @@ its own context. Register trusted assets as explicit byte strings with
 Use one server process per SQLite database. The operator provisions accounts
 locally. Choose a private directory outside the public tree. The database
 contains readable transcripts. Passwords are hashed using libsodium Argon2id.
+For Linux builds against an embedded `thlua`, point `WEB_LUA_INCLUDE` and
+`WEB_LUA_LIBDIR` at the same Lua SDK used for cqueues-n. Make the SDK library
+available through the runtime library search path.
 For example, with zsh and a local SQLite library on the default linker path:
 
 ```sh
@@ -66,6 +72,20 @@ that file stops admission and drains the in-flight handlers. Restarting
 invalidates memory sessions. Reopen a conversation after signing back in.
 A pending reply left by a crash is marked interrupted. Crash recovery cannot
 recover partial text that had not yet been written to SQLite.
+
+Both GGUF endpoints can use cqueues-n readiness notifications with a
+Torch-N build configured with `--cqueues_wakeup=/path/to/cqueues-n/include`.
+Use the corresponding cqueues-n Lua and native modules. Each controller
+shares a wake-up socket pair among its active responses. Requests retain
+their own generation tickets and release them on completion or a failed
+client write. The OpenAI-compatible route continues sending heartbeat
+comments while waiting for model output.
+
+For streaming Qwen responses, WinLua.Web sends each tool call as one SSE
+delta once its closing tag arrives and its name and JSON arguments pass
+validation. Indices are zero-based and ordered across the response.
+A malformed later call produces an SSE error. Clients can use the final
+`tool_calls` finish reason to confirm the full response completed.
 
 Use HTTP only on a trusted loopback machine. The development cookie is
 HttpOnly and SameSite=Strict. Cookies are shared across ports on the same
