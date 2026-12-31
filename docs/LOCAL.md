@@ -2,12 +2,40 @@
 
 [README](../README.md) · [Transport](TRANSPORT.md) · [Checks and timings](VALIDATION.md)
 
-## Prerequisites
+## Managed build and install
+
+Use Xmake 3.1.3 or newer and a native compiler. Xmake resolves the
+WinLua4 runtime, cqueues-n, pinned LuaRocks source archives, SQLite,
+libsodium, and OpenSSL. On macOS, it also resolves the GNU M4 version
+needed to build Autoconf. Xmake and the installed launcher set the
+runtime paths.
+
+```sh
+xmake f -m release -y
+xmake build web_native
+xmake install -o "$PWD/.local/install" web_native
+.local/install/bin/winlua-web examples/site/server.lua 8080
+```
+
+Use an absolute path when passing external data or configuration to the
+installed launcher. It starts inside the installed Web tree. On Windows
+the launcher is `winlua-web.cmd`.
+
+The source recipe uses the pinned cqueues-n Git revision. If that revision
+is available in a local checkout only, point `WINLUA_CQUEUES_SOURCE_ARCHIVE`
+at the matching Git archive described in the WinLua package recipe. A
+local WinLua Packages checkout can be selected with `WINLUA_PACKAGES_REPO`.
+See [native release installation](RELEASE-INSTALL.md) to use a prebuilt
+Web module with the same runtime.
+
+## Bring your own development dependencies
 
 The core uses Lua 5.5.1, XMake, cqueues-n and lua-http. Start with the
 [transport dependencies](TRANSPORT.md). The tested cqueues-n revision is
 `f9a77ae817585e8176e0e8f1fc889dfd63d209c6`. Supply existing, ABI-compatible
-builds. The bootstrap reads these variables without installing anything.
+builds. Configure with `xmake f --managed_dependencies=n` to use the
+following overrides. The bootstrap reads these variables without installing
+anything.
 
 | Environment | Value |
 | --- | --- |

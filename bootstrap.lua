@@ -1,12 +1,15 @@
 -- Run from the project root. Keep all dependency directories explicit.
 assert(_VERSION == "Lua 5.5", "WinLua.Web requires Lua 5.5")
-local root = assert(os.getenv("WEB_CQUEUES_ROOT"), "Set WEB_CQUEUES_ROOT")
+local root = os.getenv("WEB_CQUEUES_ROOT")
+local cqueues = assert(os.getenv("WEB_CQUEUES_LUA") or (root and root .. "/src/lua"),
+    "Set WEB_CQUEUES_LUA or WEB_CQUEUES_ROOT")
 local build = assert(os.getenv("WEB_CQUEUES_BUILD"), "Set WEB_CQUEUES_BUILD")
 local rocks = assert(os.getenv("WEB_HTTP_ROCKS"), "Set WEB_HTTP_ROCKS")
-local http = os.getenv("WEB_HTTP_ROOT") or root .. "/deps/lua-http"
+local http = assert(os.getenv("WEB_HTTP_ROOT") or (root and root .. "/deps/lua-http"),
+    "Set WEB_HTTP_ROOT or WEB_CQUEUES_ROOT")
 local suffix = package.config:sub(1,1) == "\\" and ".dll" or ".so"
 package.path = table.concat({
-    "lua/?.lua", "lua/?/init.lua", root .. "/src/lua/?.lua", http .. "/?.lua",
+    "lua/?.lua", "lua/?/init.lua", cqueues .. "/?.lua", http .. "/?.lua",
     rocks .. "/share/lua/5.5/?.lua", rocks .. "/share/lua/5.5/?/init.lua", package.path
 }, ";")
 package.cpath = table.concat({
