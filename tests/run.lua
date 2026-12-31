@@ -4,3 +4,9 @@ for _,suite in ipairs({"json","router","readme","views","sqlite","auth","store",
     "metrics","logging","websocket"}) do
     dofile("tests/"..suite..".lua")
 end
+
+if os.getenv("WEB_SQLITE_WAKEUP") ~= "timer"
+    and type(require("web_native").arm_wakeup) == "function"
+    and pcall(require, "cqueues.notifier") then
+    dofile("tests/sqlite_wakeup.lua")
+end

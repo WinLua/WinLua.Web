@@ -1,5 +1,5 @@
 set_project("WinLua.Web")
-local web_version = "0.1.0-preview.1"
+local web_version = "0.1.0-rc1"
 set_version(web_version)
 set_xmakever("3.1.3")
 set_languages("cxx20")
@@ -23,7 +23,7 @@ if managed then
     add_repositories("winlua-packages " .. (os.getenv("WINLUA_PACKAGES_REPO") or
         "https://github.com/WinLua/Packages.git"))
     add_requires("winlua.core 5.5.1", {system = false, configs = {shared = true}})
-    add_requires("cqueues-n 0.1.0", "winlua.web-rocks 0.1.0", {system = false})
+    add_requires("cqueues-n 0.1.1-rc1", "winlua.web-rocks 0.1.0", {system = false})
     add_requires("sqlite3 3.55.0+0", "libsodium 1.0.23", {system = false, configs = {shared = true}})
     add_requires("openssl3 3.5.7", {system = false, configs = {shared = true}})
     add_requires("sol-n 0.1.1", {system = false, configs = {lua = "none"}})
@@ -77,6 +77,7 @@ target("web_native")
             after_load(function(target)
                 local deps = target:dep("web_dependencies")
                 target:add("includedirs", path.join(deps:pkg("winlua.core"):installdir(), "include", "lua"))
+                target:add("includedirs", path.join(deps:pkg("cqueues-n"):installdir(), "include"))
             end)
         else
             add_includedirs(os.getenv("WEB_LUA_INCLUDE") or "/usr/include/lua5.5")

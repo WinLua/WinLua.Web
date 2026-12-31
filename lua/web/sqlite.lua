@@ -4,6 +4,14 @@ local have_cqueues, cqueues = pcall(require, "cqueues")
 local M = { NULL = native.null }
 local DB = {}
 DB.__index = DB
+local mode = os.getenv("WEB_SQLITE_WAKEUP") or "auto"
+assert(mode == "auto" or mode == "timer" or mode == "wake", "invalid SQLite wakeup mode")
+local wakeup
+if mode ~= "timer" and have_cqueues and type(native.arm_wakeup) == "function" then
+    local ok, notifier = pcall(require, "cqueues.notifier")
+    if ok then wakeup = notifier end
+end
+assert(mode ~= "wake" or wakeup, "SQLite wake mode requires the native cqueues notifier")
 
 local function pause()
     if have_cqueues and cqueues.running() then
@@ -13,28 +21,89 @@ local function pause()
     end
 end
 
-local function wait_job(job)
+local function wait_job(job, trace, statement, db)
     -- Most bound statements finish in microseconds. Give other ready requests
     -- a chance to run before scheduling a full millisecond timer. Cap this
     -- fast path so a password check or a busy database cannot cause a spin.
     local immediate = have_cqueues and cqueues.running() and 8 or 0
+    local timer_sleeps, cooperative_yields = 0, 0
+    local wake_waits, wake_timeouts, wake_errors = 0, 0, 0
+    local use_wakeup = wakeup and db and cqueues.running()
+    local armed = false
     while true do
         local values = table.pack(native.poll(job))
         if values[1] then
+            if trace then
+                local timing = assert(native.sql_timing(job))
+                timing.statement = statement
+                timing.timer_sleeps = timer_sleeps
+                timing.cooperative_yields = cooperative_yields
+                timing.wake_waits = wake_waits
+                timing.wake_timeouts = wake_timeouts
+                timing.wake_errors = wake_errors
+                trace.jobs[#trace.jobs + 1] = timing
+            end
             if values.n == 3 and values[2] == nil then error(values[3], 3) end
             return table.unpack(values, 2, values.n)
         end
         if immediate > 0 then
             immediate = immediate - 1
+            cooperative_yields = cooperative_yields + 1
             cqueues.sleep(0)
+        elseif use_wakeup and not db.wakeup_failed then
+            if not db.wakeup_channel then
+                local ok, channel = pcall(wakeup.new)
+                if ok then
+                    db.wakeup_channel = channel
+                else
+                    db.wakeup_failed = true
+                    wake_errors = wake_errors + 1
+                end
+            end
+            if db.wakeup_channel then
+                armed = armed or native.arm_wakeup(job, db.wakeup_channel.producer)
+                if armed then
+                    wake_waits = wake_waits + 1
+                    -- A backstop also covers a failed producer signal.
+                    local ready, reason = db.wakeup_channel:wait(0.05)
+                    if not ready and reason == "timeout" then
+                        wake_timeouts = wake_timeouts + 1
+                    elseif not ready then
+                        wake_errors = wake_errors + 1
+                        db.wakeup_failed = true
+                    end
+                end
+            end
         else
+            timer_sleeps = timer_sleeps + 1
             pause()
         end
     end
 end
 
 local function await(db, op, ...)
-    return wait_job(native.submit(db.handle, op, ...))
+    local trace = db.traces and db.traces[coroutine.running()]
+    if trace then
+        local sql, parameters = ...
+        assert(op == "query" or op == "exec", "only SQL operations can be timed")
+        return wait_job(native.submit(db.handle, op, sql, parameters, true), trace, sql:match("^%s*(%a+)"), db)
+    end
+    return wait_job(native.submit(db.handle, op, ...), nil, nil, db)
+end
+
+local trace_guard = {}
+function trace_guard:__close()
+    self.trace.wall_ms = (cqueues.monotime() - self.start) * 1000
+    self.db.traces[self.thread] = nil
+end
+
+function DB:time_sql(trace)
+    local thread = coroutine.running()
+    self.traces = self.traces or {}
+    assert(not self.traces[thread], "SQL trace already active")
+    trace.jobs, trace.connection_wait_ms, trace.connection_waits = {}, 0, 0
+    self.traces[thread] = trace
+    return setmetatable({db=self, thread=thread, trace=trace, start=cqueues.monotime()}, trace_guard)
 end
 
 local guard_mt = {}
@@ -54,8 +123,14 @@ end
 
 local function acquire(db)
     local thread = coroutine.running()
+    local trace = db.traces and db.traces[thread]
+    local since = trace and db.owner and db.owner ~= thread and cqueues.monotime()
     while db.owner and db.owner ~= thread do
         if db.available and cqueues.running() then db.available:wait(0.1) else pause() end
+    end
+    if since then
+        trace.connection_wait_ms = trace.connection_wait_ms + (cqueues.monotime() - since) * 1000
+        trace.connection_waits = trace.connection_waits + 1
     end
     if not db.handle then error("database closed", 3) end
     if db.owner == thread then return false end
@@ -63,7 +138,7 @@ local function acquire(db)
     if db.broken then db.owner = nil; error("database transaction cleanup failed", 3) end
     if db.cleanup then
         local guard <close> = setmetatable({db = db, acquired = true}, guard_mt)
-        local ok, err = pcall(wait_job, db.cleanup)
+        local ok, err = pcall(wait_job, db.cleanup, nil, nil, db)
         db.cleanup = nil
         if not ok then
             db.broken = true
@@ -145,6 +220,7 @@ function DB:close()
     local guard <close> = setmetatable({db = self, acquired = true}, guard_mt)
     native.close(self.handle)
     self.handle = nil
+    if self.wakeup_channel then self.wakeup_channel:close() end
 end
 
 return M

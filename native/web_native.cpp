@@ -4,6 +4,10 @@ extern "C" {
 }
 #include <sqlite3.h>
 #include <sodium.h>
+#if __has_include("cqueues_wakeup.h")
+#include "cqueues_wakeup.h"
+#define WEB_SQLITE_NOTIFIER 1
+#endif
 #include <atomic>
 #include <condition_variable>
 #include <chrono>
@@ -15,6 +19,7 @@ extern "C" {
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -25,6 +30,14 @@ extern "C" {
 namespace {
 using Value = std::variant<std::monostate, int64_t, double, std::string, bool>;
 using Row = std::vector<std::pair<std::string, Value>>;
+using Clock = std::chrono::steady_clock;
+struct SqlTiming {
+    Clock::time_point submitted, enqueued, started, finished, observed;
+    std::optional<double> commit_step_ms;
+};
+double milliseconds(Clock::duration interval) {
+    return std::chrono::duration<double, std::milli>(interval).count();
+}
 struct Job {
     std::string op, a, b;
     std::vector<Value> params;
@@ -32,6 +45,14 @@ struct Job {
     Value result;
     int64_t changes = 0, id = 0;
     std::string error;
+    std::optional<SqlTiming> timing;
+#ifdef WEB_SQLITE_NOTIFIER
+    std::mutex completion;
+    cq_wakeup_producer_v1 notifier{};
+    ~Job() {
+        if (notifier.context) notifier.release(notifier.context);
+    }
+#endif
     std::atomic<bool> done{false};
 };
 struct Database {
@@ -74,6 +95,8 @@ void run_sql(Database &d, Job &j) {
         else { const auto &s = std::get<std::string>(v); rc = sqlite3_bind_text(raw, i, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT); }
         if (rc != SQLITE_OK) fail(d.db);
     }
+    const bool time_commit = j.timing && j.a == "COMMIT";
+    const auto before_commit = time_commit ? Clock::now() : Clock::time_point{};
     while ((rc = sqlite3_step(raw)) == SQLITE_ROW) {
         if (j.op != "query") continue;
         Row row;
@@ -93,6 +116,7 @@ void run_sql(Database &d, Job &j) {
         }
         j.rows.push_back(std::move(row));
     }
+    if (time_commit) j.timing->commit_step_ms = milliseconds(Clock::now() - before_commit);
     if (rc != SQLITE_DONE) fail(d.db);
     j.changes = sqlite3_changes64(d.db);
     j.id = sqlite3_last_insert_rowid(d.db);
@@ -124,13 +148,25 @@ void worker(Database *d) {
             d->cv.wait(lock, [&] { return d->stopping || !d->queue.empty(); });
             if (d->queue.empty() && d->stopping) return;
             j = std::move(d->queue.front()); d->queue.pop_front();
+            if (j->timing) j->timing->started = Clock::now();
         }
         try { run_job(*d, *j); }
         catch (const std::exception &e) { j->error = e.what(); }
         catch (...) { j->error = "native operation failed"; }
         if (j->op == "hash") sodium_memzero(j->a.data(), j->a.size());
         if (j->op == "verify") sodium_memzero(j->b.data(), j->b.size());
-        j->done.store(true, std::memory_order_release);
+#ifdef WEB_SQLITE_NOTIFIER
+        {
+            std::lock_guard<std::mutex> lock(j->completion);
+#endif
+            if (j->timing) j->timing->finished = Clock::now();
+            j->done.store(true, std::memory_order_release);
+#ifdef WEB_SQLITE_NOTIFIER
+        }
+        // Registration stops once done is published. A retained producer
+        // remains valid even if Lua has already cancelled the waiter.
+        if (j->notifier.context) j->notifier.signal(j->notifier.context);
+#endif
     }
 }
 int db_gc(lua_State *L) {
@@ -186,6 +222,10 @@ int submit(lua_State *L) {
             size_t n; const char *p = lua_tolstring(L, i, &n); return std::string(p, n);
         };
         if (j->op == "query" || j->op == "exec") {
+            if (lua_toboolean(L, 5)) {
+                j->timing.emplace();
+                j->timing->submitted = Clock::now();
+            }
             j->a = str(3);
             if (!lua_isnoneornil(L, 4)) {
                 if (!lua_istable(L, 4)) throw std::runtime_error("expected parameter array");
@@ -205,6 +245,7 @@ int submit(lua_State *L) {
         {
             std::lock_guard<std::mutex> lock(h->db->mutex);
             if (h->db->stopping || h->db->queue.size() >= 64) throw std::runtime_error("database queue full or closed");
+            if (j->timing) j->timing->enqueued = Clock::now();
             h->db->queue.push_back(j);
         }
         h->db->cv.notify_one();
@@ -223,6 +264,7 @@ void push_value(lua_State *L, const Value &v) {
 int poll(lua_State *L) {
     auto &j = *static_cast<JobHandle *>(luaL_checkudata(L, 1, JOB_MT));
     if (!j->done.load(std::memory_order_acquire)) { lua_pushboolean(L, 0); return 1; }
+    if (j->timing) j->timing->observed = Clock::now();
     lua_pushboolean(L, 1);
     if (!j->error.empty()) {
         lua_pushnil(L); lua_pushlstring(L, j->error.data(), j->error.size()); return 3;
@@ -243,6 +285,43 @@ int poll(lua_State *L) {
         lua_pushinteger(L, j->changes); lua_pushinteger(L, j->id); return 3;
     }
     push_value(L, j->result); return 2;
+}
+#ifdef WEB_SQLITE_NOTIFIER
+int arm_wakeup(lua_State *L) {
+    auto &job = *static_cast<JobHandle *>(luaL_checkudata(L, 1, JOB_MT));
+    auto *producer = static_cast<cq_wakeup_producer_v1 *>(luaL_checkudata(L, 2, CQ_WAKEUP_PRODUCER_V1));
+    luaL_argcheck(L, producer->context, 2, "producer closed");
+    bool armed = false;
+    {
+        std::lock_guard<std::mutex> lock(job->completion);
+        if (!job->done.load(std::memory_order_acquire)) {
+            if (!job->notifier.context) {
+                producer->retain(producer->context);
+                job->notifier = *producer;
+            }
+            armed = true;
+        }
+    }
+    lua_pushboolean(L, armed);
+    return 1;
+}
+#endif
+int sql_timing(lua_State *L) {
+    auto &j = *static_cast<JobHandle *>(luaL_checkudata(L, 1, JOB_MT));
+    if (!j->done.load(std::memory_order_acquire) || !j->timing) return 0;
+    const auto &timing = *j->timing;
+    if (timing.observed == Clock::time_point{}) return 0;
+    lua_createtable(L, 0, 5);
+    auto field = [&](const char *key, double value) {
+        lua_pushnumber(L, value);
+        lua_setfield(L, -2, key);
+    };
+    field("submission_ms", milliseconds(timing.enqueued - timing.submitted));
+    field("worker_queue_ms", milliseconds(timing.started - timing.enqueued));
+    field("worker_execution_ms", milliseconds(timing.finished - timing.started));
+    field("lua_resume_ms", milliseconds(timing.observed - timing.finished));
+    if (timing.commit_step_ms) field("sqlite_commit_step_ms", *timing.commit_step_ms);
+    return 1;
 }
 int pause_thread(lua_State *) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1)); return 0;
@@ -316,7 +395,12 @@ int resource(lua_State *L) {
 }
 
 const luaL_Reg functions[] = {{"resource", resource}, {"pause", pause_thread}, {"open", open_db},
-    {"submit", submit}, {"poll", poll}, {"close", db_gc}, {"key_digest", key_digest},
+    {"submit", submit}, {"poll", poll},
+#ifdef WEB_SQLITE_NOTIFIER
+    {"arm_wakeup", arm_wakeup},
+#endif
+    {"sql_timing", sql_timing},
+    {"close", db_gc}, {"key_digest", key_digest},
     {"key_matches", key_matches}, {"sha256", sha256}, {nullptr, nullptr}};
 }
 #if defined(_WIN32)
