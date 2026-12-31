@@ -54,7 +54,11 @@ local function decode(s)
         if peek() ~= '"' then fail() end
         i = i + 1
         local parts, start = {}, i
-        while i <= n do
+        while true do
+            -- Scan ordinary bytes in one operation. Only escapes, quotes and
+            -- control bytes need to be handled individually.
+            i = s:find('[%z\1-\31\\"]', i)
+            if not i then fail() end
             local c = peek()
             if c == '"' then
                 parts[#parts+1] = s:sub(start, i-1)
@@ -81,11 +85,9 @@ local function decode(s)
                 end
                 start = i
             else
-                if c:byte() < 32 then fail() end
-                i = i + 1
+                fail()
             end
         end
-        fail()
     end
     local function digit() return peek():match("^%d$") ~= nil end
     local function number()
