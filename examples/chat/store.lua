@@ -18,6 +18,18 @@ local migrations = {
               UNIQUE(chat,request_id))]],
         [[CREATE UNIQUE INDEX one_pending ON turns(chat) WHERE status='pending']],
         [[CREATE INDEX history ON turns(chat,id)]],
+    },
+    {
+        [[CREATE TABLE api_keys(id TEXT PRIMARY KEY NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id),
+              label TEXT NOT NULL, digest TEXT NOT NULL, created_at INTEGER NOT NULL,
+              expires_at INTEGER NOT NULL, revoked_at INTEGER)]],
+        [[CREATE INDEX api_key_owner ON api_keys(user_id,created_at)]],
+        [[CREATE TABLE api_usage(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+              key_id TEXT NOT NULL REFERENCES api_keys(id), model TEXT NOT NULL,
+              started_at INTEGER NOT NULL, finished_at INTEGER, elapsed_ms INTEGER,
+              outcome TEXT NOT NULL CHECK(outcome IN ('pending','complete','disconnected','failed','rejected','interrupted')),
+              prompt_tokens INTEGER, output_tokens INTEGER)]],
+        [[CREATE INDEX api_usage_owner ON api_usage(user_id,started_at)]],
     }
 }
 

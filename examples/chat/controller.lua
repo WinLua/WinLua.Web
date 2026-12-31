@@ -7,7 +7,7 @@ local function valid_prefix(s)
     return bad and s:sub(1,bad-1) or s
 end
 
-function M.mount(app,auth,limit)
+function M.mount(app,auth,limit,acquire)
     local store,model = app.services.store,app.services.model
     local active,count={},0
     local preparing,ready=0,require("cqueues.condition").new()
@@ -33,6 +33,9 @@ function M.mount(app,auth,limit)
         if count>=limit then return busy(ctx) end
         local scope=owner.."/"..id
         if active[scope] then return ctx:error(409,"Another reply is in progress.") end
+        if acquire and not acquire(ctx,owner) then
+            return ctx:error(429,"Concurrent generation limit reached.",{["retry-after"]="1"})
+        end
         local job={key=key,preparing=true}
         preparing=preparing+1
         active[scope],count=job,count+1

@@ -1,5 +1,6 @@
 -- Local authentication and server-side sessions. Each instance owns its state.
 local M = {}
+local origin = require("web.origin")
 
 local function same(a, b)
     if type(a) ~= "string" or type(b) ~= "string" or #a ~= #b then return false end
@@ -89,7 +90,9 @@ function M.new(options)
     local clock, ttl = options.clock or os.time, options.ttl or 3600
     assert(math.type(ttl) == "integer" and ttl > 0)
     local sessions = options.sessions or memory(random, clock, options.capacity or 4096)
-    local secure = options.secure == true
+    local public_origin = options.origin
+    local public_authority = public_origin and origin.https_authority(public_origin)
+    local secure = public_origin ~= nil or options.secure == true
     local identity = options.identity
     local dummy = accounts:hash(random(32))
     local auth = {sessions = sessions}
@@ -161,7 +164,8 @@ function M.new(options)
         app:post("/api/login", function(ctx)
             local h = ctx.request.headers
             local scheme = secure and "https://" or "http://"
-            if not loopback_authority(h.host) or h.origin ~= scheme .. h.host then
+            local expected = public_origin or (loopback_authority(h.host) and scheme .. h.host)
+            if not expected or (public_authority and h.host ~= public_authority) or h.origin ~= expected then
                 return ctx:error(403, "Invalid origin")
             end
             local form = ctx:form()

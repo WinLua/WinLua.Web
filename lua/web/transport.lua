@@ -4,6 +4,7 @@ local cq = require "cqueues"
 local socket = require "cqueues.socket"
 local http = require "http.h1_connection"
 local headers = require "http.headers"
+local origin = require "web.origin"
 local M = {}
 
 local function integer(value, low, high, name)
@@ -101,9 +102,12 @@ local function handle(raw, app, options, authority)
     if not fields or not target or target:sub(1, 1) ~= "/" or target:sub(1, 2) == "//" then
         return response:send(400, "Bad request.\n")
     end
-    if fields.host ~= authority or (fields.origin and fields.origin ~= "http://" .. authority) then
+    local site = options.https_sites and options.https_sites[fields.host]
+    local expected = site and site.origin or (not options.https_sites and fields.host == authority and "http://" .. authority)
+    if not expected or (fields.origin and fields.origin ~= expected) then
         return response:send(403, "Forbidden.\n")
     end
+    if site then app = site.app end
     -- Reject ambiguous framing and unsupported transfer codings before reading a body.
     if fields["transfer-encoding"] then return response:send(400, "Unsupported transfer encoding.\n") end
     local length = fields["content-length"]
@@ -133,11 +137,22 @@ end
 
 function M.serve(app, options)
     options = options or {}
-    assert(type(app) == "table" and type(app.handle) == "function", "expected application")
+    local https_sites
+    if options.https_sites then
+        assert(type(options.https_sites) == "table" and next(options.https_sites), "expected HTTPS sites")
+        https_sites = {}
+        for url, site in pairs(options.https_sites) do
+            assert(type(site) == "table" and type(site.handle) == "function", "expected application")
+            https_sites[origin.https_authority(url)] = {origin = url, app = site}
+        end
+    else
+        assert(type(app) == "table" and type(app.handle) == "function", "expected application")
+    end
     local host = options.host or "127.0.0.1"
     assert(host == "127.0.0.1" or host == "::1", "only loopback listeners are supported")
     local port = integer(options.port or 8080, 0, 65535, "port")
     local settings = {
+        https_sites = https_sites,
         timeout = options.timeout or 5,
         max_body = integer(options.max_body or 1048576, 0, 1073741824, "max_body"),
         max_connections = integer(options.max_connections or 64, 1, 65535, "max_connections")

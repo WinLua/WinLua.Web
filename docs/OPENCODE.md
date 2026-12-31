@@ -31,6 +31,8 @@ Set `WEB_OPENAI_CONTEXT`, `WEB_OPENAI_MAX_TOKENS`, `WEB_OPENAI_SLOTS` or
 uses greedy decoding and implements a subset of Chat Completions. It has no
 API-key authentication and is intended for loopback use.
 
+For authenticated remote access, use the [HTTPS gateway](REMOTE.md).
+
 ## OpenCode 2.6.6 configuration
 
 ```json

@@ -4,6 +4,8 @@ local db=Store.open(path)
 assert(db.db:query("PRAGMA journal_mode")[1].journal_mode=="wal")
 -- Upgrade the actual v1 schema with a retained account.
 local a=db:add_user("owner","local test password")
+db.db:exec("DROP TABLE api_usage")
+db.db:exec("DROP TABLE api_keys")
 db.db:exec("DROP TABLE turns")
 db.db:exec("PRAGMA user_version=1")
 db:close()

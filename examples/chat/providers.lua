@@ -21,7 +21,7 @@ return function(options)
     contract(store,"recover close create get delete list begin_turn finish_turn abandon")
     local accounts=contract(options.accounts or store,"lookup verify hash")
     local random=options.random or function(n) return store:random(n) end
-    local config={accounts=accounts,random=random,ttl=ttl}
+    local config={accounts=accounts,random=random,ttl=ttl,origin=options.origin}
     if session~="memory" then config.sessions=session end
     if identity~="password" then config.identity=identity end
     return store,require("web.auth").new(config)

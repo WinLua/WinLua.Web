@@ -1,0 +1,9 @@
+**
+!runtime/
+!runtime/**
+runtime/**/*.gguf
+runtime/**/*.db
+runtime/**/*.db-*
+runtime/**/*.sqlite*
+runtime/**/.DS_Store
+runtime/**/._*
