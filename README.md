@@ -121,6 +121,8 @@ The [OpenCode example](docs/OPENCODE.md) uses the same framework and Torch-N
 generation scheduler through a local OpenAI-compatible API.
 The [remote gateway](docs/REMOTE.md) serves browser chat and OpenCode
 through Caddy HTTPS with a shared scheduler, per-user keys and API usage.
+The [mixed-load jig](tests/load_jig/README.md) runs SQLite, large JSON requests,
+and two Studio instances in one local Web process.
 
 WinLua.Web is an independent implementation. [Sailor](https://github.com/sailorproject/sailor)
 and Lua Pages are design references. The framework has no OpenResty or Nginx

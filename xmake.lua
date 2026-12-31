@@ -224,3 +224,45 @@ task("opencode-check")
         })
     end)
 task_end()
+
+task("load-jig")
+    set_menu {
+        usage = "xmake load-jig --out=DIR [--profile=smoke|matrix|case]",
+        description = "Check mixed JSON, SQLite and Studio load on a local WinLua.Web listener",
+        options = {
+            {nil, "out", "kv", nil, "New local results directory"},
+            {nil, "profile", "kv", nil, "smoke, matrix, or case (default smoke)"},
+            {nil, "apps", "kv", nil, "Case: number of database apps (default 8)"},
+            {nil, "studios", "kv", nil, "Case: zero or two Studio apps (default 2)"},
+            {nil, "rate", "kv", nil, "Case: aggregate requests per second (default 24)"},
+            {nil, "seconds", "kv", nil, "Case: measured duration in seconds (default 8)"},
+            {nil, "bytes", "kv", nil, "Case: exact JSON request bytes (default 524288)"},
+            {nil, "rows", "kv", nil, "Case: seed rows per database (default 2048)"},
+            {nil, "row-bytes", "kv", nil, "Case: payload bytes per seed row (default 1024)"}
+        }
+    }
+    on_run(function()
+        local option = import("core.base.option")
+        import("core.project.config").load()
+        local root = os.projectdir()
+        local out = path.absolute(assert(option.get("out"), "Pass --out=DIR"))
+        assert(not os.exists(out), "Choose a new output directory")
+        assert(is_host("macosx", "linux"), "The load jig currently requires macOS or Linux")
+        local profile = option.get("profile") or "smoke"
+        assert(profile == "smoke" or profile == "matrix" or profile == "case", "Unknown load jig profile")
+        local args = {path.join(root, "tests/load_jig/run.sh"), out, profile}
+        if profile == "case" then
+            table.join2(args, {
+                option.get("apps") or "8", option.get("studios") or "2", option.get("rate") or "24",
+                option.get("seconds") or "8", option.get("bytes") or "524288",
+                option.get("rows") or "2048", option.get("row-bytes") or "1024"
+            })
+        end
+        os.vrunv(os.programfile(), {"build", "web_native"}, {curdir = root})
+        local deps = import("dependencies", {rootdir = path.join(root, "release")})
+        local env = deps.runtime()
+        assert(env.WEB_LUA, "Configure the managed WinLua4 dependencies")
+        env.LOAD_JIG_DYLD_LIBRARY_PATH = env.DYLD_LIBRARY_PATH
+        os.execv("bash", args, {curdir = root, envs = env})
+    end)
+task_end()
