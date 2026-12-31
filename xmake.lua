@@ -1,5 +1,5 @@
 set_project("WinLua.Web")
-local web_version = "0.1.0-rc1"
+local web_version = "0.1.0-rc2"
 set_version(web_version)
 set_xmakever("3.1.3")
 set_languages("cxx20")
