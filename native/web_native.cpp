@@ -247,6 +247,43 @@ int poll(lua_State *L) {
 int pause_thread(lua_State *) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1)); return 0;
 }
+int push_sha256(lua_State *L, const unsigned char *bytes, size_t size) {
+    unsigned char digest[crypto_hash_sha256_BYTES];
+    char hex[sizeof(digest) * 2 + 1];
+    crypto_hash_sha256(digest, bytes, size);
+    sodium_bin2hex(hex, sizeof(hex), digest, sizeof(digest));
+    sodium_memzero(digest, sizeof(digest));
+    lua_pushlstring(L, hex, sizeof(hex) - 1);
+    return 1;
+}
+int sha256(lua_State *L) {
+    size_t size;
+    const auto *bytes = reinterpret_cast<const unsigned char *>(luaL_checklstring(L, 1, &size));
+    return push_sha256(L, bytes, size);
+}
+int key_digest(lua_State *L) {
+    size_t size;
+    const auto *secret = reinterpret_cast<const unsigned char *>(luaL_checklstring(L, 1, &size));
+    if (size != 64) return luaL_error(L, "invalid API key secret length");
+    return push_sha256(L, secret, size);
+}
+int key_matches(lua_State *L) {
+    size_t secret_size, digest_size;
+    const auto *secret = reinterpret_cast<const unsigned char *>(luaL_checklstring(L, 1, &secret_size));
+    const char *expected = luaL_checklstring(L, 2, &digest_size);
+    if (secret_size != 64 || digest_size != crypto_hash_sha256_BYTES * 2) {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+    unsigned char digest[crypto_hash_sha256_BYTES];
+    char hex[sizeof(digest) * 2 + 1];
+    crypto_hash_sha256(digest, secret, secret_size);
+    sodium_bin2hex(hex, sizeof(hex), digest, sizeof(digest));
+    lua_pushboolean(L, sodium_memcmp(hex, expected, digest_size) == 0);
+    sodium_memzero(digest, sizeof(digest));
+    sodium_memzero(hex, sizeof(hex));
+    return 1;
+}
 // Static resources are registered at startup from trusted application paths.
 // Refuse links in the path. Never resolve a request URL on the filesystem.
 int resource(lua_State *L) {
@@ -278,7 +315,9 @@ int resource(lua_State *L) {
     return lua_error(L);
 }
 
-const luaL_Reg functions[] = {{"resource", resource}, {"pause", pause_thread}, {"open", open_db}, {"submit", submit}, {"poll", poll}, {"close", db_gc}, {nullptr, nullptr}};
+const luaL_Reg functions[] = {{"resource", resource}, {"pause", pause_thread}, {"open", open_db},
+    {"submit", submit}, {"poll", poll}, {"close", db_gc}, {"key_digest", key_digest},
+    {"key_matches", key_matches}, {"sha256", sha256}, {nullptr, nullptr}};
 }
 #if defined(_WIN32)
 #define WEB_EXPORT __declspec(dllexport)

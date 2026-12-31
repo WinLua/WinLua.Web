@@ -1,10 +1,13 @@
 <!doctype html>
-<html lang="en">
+<?lua if sidebar then ?><html lang="en" hx-history="false"><?lua else ?><html lang="en"><?lua end ?>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WinLua Studio · Chat</title>
 <link rel="stylesheet" href="/chat.css">
+<?lua if sidebar == "htmx" then ?>
+<script src="/vendor/htmx-2.0.11/htmx.min.js" defer></script>
+<?lua end ?>
 <script src="/chat.js" defer></script>
 </head>
 <body>
@@ -70,13 +73,29 @@
     <p id="login-error" class="error" role="alert"></p>
   </div>
 </section>
+<?lua if sidebar then ?><span id="sidebar-mode" hidden><?= sidebar ?></span><?lua end ?>
+<?lua if sidebar then ?><span id="sidebar-session" hidden><?= session_key ?></span><?lua end ?>
 <div id="workspace" class="workspace" hidden>
   <button id="scrim" aria-label="Close conversations" hidden></button>
   <aside class="sidebar" id="sidebar" aria-label="Conversation navigation">
     <div class="brand"><svg class="brand-mark"><use href="#mark"/></svg>WinLua <span>Studio</span></div>
     <button id="new-chat" class="primary"><svg class="icon"><use href="#plus"/></svg>New chat</button>
-    <div class="side-heading">Recent chats</div>
-    <nav id="chat-list" aria-label="Saved conversations"></nav>
+    <?lua if sidebar then ?>
+      <?lua local function heading() ?>Recent chats<?lua end ?>
+      <?lua local function body() ?>
+        <nav id="chat-list" aria-label="Saved conversations">
+          <?lua include("components/chat-list.lp", {chats = chats}) ?>
+        </nav>
+      <?lua end ?>
+      <?lua include("components/panel.lp", {slots = {heading = heading, body = body}}) ?>
+    <?lua else ?>
+      <div class="side-heading">Recent chats</div>
+      <nav id="chat-list" aria-label="Saved conversations"></nav>
+    <?lua end ?>
+    <?lua if trial_enabled and not sidebar then ?>
+      <div id="trial-links" hidden><a href="/ui/studio?sidebar=fetch">Try HTML sidebar</a> · <a href="/ui/studio?sidebar=htmx">Try HTMX sidebar</a></div>
+    <?lua end ?>
+    <?lua if sidebar then include("components/chat-summary.lp", {chats = chats}) end ?>
     <div class="account">
       <div class="avatar" id="avatar" aria-hidden="true"></div>
       <div class="account-name"><strong id="account-name"></strong><small>Local account</small></div>
@@ -87,6 +106,10 @@
     <header class="topbar">
       <button id="menu" class="quiet" aria-controls="sidebar" aria-expanded="false" aria-label="Show conversations"><svg class="icon"><use href="#bars"/></svg></button>
       <div class="model"><span class="dot"></span><strong id="mode">Torch-N</strong></div>
+      <div id="studio-actions" hidden>
+        <label id="model-picker">Model <select id="chat-model" aria-label="Conversation model"></select></label>
+        <a id="studio-jobs" href="/studio/jobs">Jobs</a>
+      </div>
       <h1 id="chat-title">New chat</h1>
       <button id="delete-chat" class="quiet delete" hidden title="Delete chat" aria-label="Delete chat"><svg class="icon"><use href="#trash"/></svg></button>
     </header>

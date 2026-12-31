@@ -7,7 +7,7 @@ local function valid_prefix(s)
     return bad and s:sub(1,bad-1) or s
 end
 
-function M.mount(app,auth,limit)
+function M.mount(app,auth,limit,acquire)
     local store,model = app.services.store,app.services.model
     local active,count={},0
     local preparing,ready=0,require("cqueues.condition").new()
@@ -33,6 +33,9 @@ function M.mount(app,auth,limit)
         if count>=limit then return busy(ctx) end
         local scope=owner.."/"..id
         if active[scope] then return ctx:error(409,"Another reply is in progress.") end
+        if acquire and not acquire(ctx,owner) then
+            return ctx:error(429,"Concurrent generation limit reached.",{["retry-after"]="1"})
+        end
         local job={key=key,preparing=true}
         preparing=preparing+1
         active[scope],count=job,count+1
@@ -47,14 +50,30 @@ function M.mount(app,auth,limit)
             if code==200 then return ctx:send(200,replay) end
             return ctx:error(code,code==404 and "Chat not found." or "That turn already exists.")
         end
+        local pin
+        if model.selector then
+            local chat=store:get(owner,id)
+            local resolved,value=pcall(model.selector.resolve,model.selector,chat.model_alias)
+            if not resolved then
+                store:finish_turn(owner,id,key,"","failed")
+                return ctx:error(503,"Selected model is unavailable.")
+            end
+            pin=value
+            if not store:trace_turn(owner,id,key,pin) then
+                store:finish_turn(owner,id,key,"","failed")
+                return ctx:error(500,"Could not record model selection.")
+            end
+        end
         local parts,tokens={},0
         local function stream()
             if preparing>0 then ready:wait(0.008) end
             if job.stop or not auth:valid(ctx) then return "interrupted" end
-            local ticket=model:submit_messages(history,96)
+            local ticket
+            if pin then ticket=model:submit_pinned(pin,history,96)
+            else ticket=model:submit_messages(history,96) end
             if not ticket then return "busy" end
             job.ticket=ticket
-            local subscription=model.subscribe and model.subscribe(ticket)
+            local subscription=not pin and model.subscribe and model.subscribe(ticket)
             if subscription then ctx:defer(function() subscription:close() end) end
             if job.stop or not auth:valid(ctx) or not ctx:start() then return "interrupted" end
             local deadline=cq.monotime()+120
@@ -100,7 +119,23 @@ function M.mount(app,auth,limit)
 
     app:group("/api/chats",auth.required,auth.csrf,function(routes)
         routes:get("/",function(ctx) return ctx:json(array(store:list(ctx.user.id))) end)
-        routes:post("/",function(ctx) return ctx:json(store:create(ctx.user.id),201) end)
+        routes:post("/",function(ctx)
+            local alias
+            if model.selector and ctx.request.body and #ctx.request.body>0 then alias=ctx:form().model end
+            if model.selector and alias and not model.selector:valid(alias) then return ctx:error(400,"Unknown model.") end
+            return ctx:json(store:create(ctx.user.id,model.selector and (alias or model.selector.default) or nil),201)
+        end)
+        if model.selector then
+            routes:get("/models",function(ctx)
+                return ctx:json(array(model.selector.aliases))
+            end)
+            routes:post("/:id/model",function(ctx)
+                local alias=ctx:form().model
+                if not model.selector:valid(alias) then return ctx:error(400,"Unknown model.") end
+                if not store:select_model(ctx.user.id,ctx.params.id,alias) then return ctx:error(409,"Chat unavailable or busy.") end
+                return ctx:json({model_alias=alias})
+            end)
+        end
         routes:get("/:id",function(ctx)
             local before=tonumber(ctx.query.before)
             if ctx.query.before and (math.type(before)~="integer" or before<1) then

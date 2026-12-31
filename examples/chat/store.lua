@@ -1,6 +1,14 @@
 -- The application owns this schema. No HTTP or model calls inside transactions.
 local Store = {}
 Store.__index = Store
+local function add_text_column(table_name, column_name)
+    return function(db)
+        for _, column in ipairs(db:query("PRAGMA table_info("..table_name..")")) do
+            if column.name == column_name then return end
+        end
+        db:exec("ALTER TABLE "..table_name.." ADD COLUMN "..column_name.." TEXT")
+    end
+end
 local migrations = {
     {
         [[CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE)]],
@@ -18,6 +26,23 @@ local migrations = {
               UNIQUE(chat,request_id))]],
         [[CREATE UNIQUE INDEX one_pending ON turns(chat) WHERE status='pending']],
         [[CREATE INDEX history ON turns(chat,id)]],
+    },
+    {
+        [[CREATE TABLE api_keys(id TEXT PRIMARY KEY NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id),
+              label TEXT NOT NULL, digest TEXT NOT NULL, created_at INTEGER NOT NULL,
+              expires_at INTEGER NOT NULL, revoked_at INTEGER)]],
+        [[CREATE INDEX api_key_owner ON api_keys(user_id,created_at)]],
+        [[CREATE TABLE api_usage(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+              key_id TEXT NOT NULL REFERENCES api_keys(id), model TEXT NOT NULL,
+              started_at INTEGER NOT NULL, finished_at INTEGER, elapsed_ms INTEGER,
+              outcome TEXT NOT NULL CHECK(outcome IN ('pending','complete','disconnected','failed','rejected','interrupted')),
+              prompt_tokens INTEGER, output_tokens INTEGER)]],
+        [[CREATE INDEX api_usage_owner ON api_usage(user_id,started_at)]],
+    },
+    {
+        add_text_column("conversations","model_alias"),
+        add_text_column("turns","model_trace"),
+        add_text_column("api_usage","model_trace"),
     }
 }
 
@@ -28,7 +53,9 @@ function Store.open(path)
         local version = tx:query("PRAGMA user_version")[1].user_version
         assert(version <= #migrations, "database is newer than this server")
         for i=version+1,#migrations do
-            for _,stmt in ipairs(migrations[i]) do tx:exec(stmt) end
+            for _,stmt in ipairs(migrations[i]) do
+                if type(stmt)=="function" then stmt(tx) else tx:exec(stmt) end
+            end
             tx:exec("PRAGMA user_version="..i)
         end
     end)
@@ -60,28 +87,44 @@ function Store:add_user(name,password)
     end)
 end
 function Store:list(owner)
-    return self.db:query([[SELECT id,title FROM conversations WHERE owner=?
+    local rows=self.db:query([[SELECT id,title,model_alias FROM conversations WHERE owner=?
         ORDER BY updated DESC,rowid DESC]],{owner})
+    for _,row in ipairs(rows) do
+        if type(row.model_alias)~="string" then row.model_alias=nil end
+    end
+    return rows
 end
-function Store:create(owner)
+function Store:create(owner, alias)
     local id=self:random(16)
-    self.db:exec("INSERT INTO conversations(id,owner,title,updated) VALUES (?,?,?,?)",
-        {id,owner,"New chat",os.time()})
-    return {id=id,title="New chat"}
+    self.db:exec("INSERT INTO conversations(id,owner,title,updated,model_alias) VALUES (?,?,?,?,?)",
+        {id,owner,"New chat",os.time(),alias or require("web_native").null})
+    return {id=id,title="New chat",model_alias=alias}
+end
+function Store:select_model(owner,id,alias)
+    return self.db:exec([[UPDATE conversations SET model_alias=? WHERE id=? AND owner=?
+        AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=? AND status='pending')]],
+        {alias,id,owner,id})==1
+end
+function Store:trace_turn(owner,id,key,trace)
+    return self.db:exec([[UPDATE turns SET model_trace=? WHERE chat=? AND request_id=?
+        AND status='pending' AND EXISTS(SELECT 1 FROM conversations WHERE id=? AND owner=?)]],
+        {require("web.json").encode(trace),id,key,id,owner})==1
 end
 function Store:get(owner,id,before)
-    local chat=self.db:query("SELECT id,title FROM conversations WHERE id=? AND owner=?",{id,owner})[1]
+    local chat=self.db:query("SELECT id,title,model_alias FROM conversations WHERE id=? AND owner=?",{id,owner})[1]
     if not chat then return end
+    if type(chat.model_alias)~="string" then chat.model_alias=nil end
     chat.messages={}
     -- Page complete turns with a stable cursor even while newer replies arrive.
-    local rows=self.db:query([[SELECT t.id,prompt,reply,status FROM turns t JOIN conversations c
+    local rows=self.db:query([[SELECT t.id,prompt,reply,status,model_trace FROM turns t JOIN conversations c
         ON c.id=t.chat WHERE c.id=? AND c.owner=? AND t.id<? ORDER BY t.id DESC LIMIT 51]],
         {id,owner,before or math.maxinteger})
     if #rows>50 then chat.before=rows[50].id end
     for i=math.min(#rows,50),1,-1 do
         local row=rows[i]
         table.insert(chat.messages,{role="user",content=row.prompt,status="complete"})
-        table.insert(chat.messages,{role="assistant",content=row.reply,status=row.status})
+        table.insert(chat.messages,{role="assistant",content=row.reply,status=row.status,
+            model_trace=type(row.model_trace)=="string" and require("web.json").decode(row.model_trace) or nil})
     end
     return chat
 end

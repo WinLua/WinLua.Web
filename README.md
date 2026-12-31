@@ -119,6 +119,8 @@ GPU or inference library installed.
 
 The [OpenCode example](docs/OPENCODE.md) uses the same framework and Torch-N
 generation scheduler through a local OpenAI-compatible API.
+The [remote gateway](docs/REMOTE.md) serves browser chat and OpenCode
+through Caddy HTTPS with a shared scheduler, per-user keys and API usage.
 
 WinLua.Web is an independent implementation. [Sailor](https://github.com/sailorproject/sailor)
 and Lua Pages are design references. The framework has no OpenResty or Nginx

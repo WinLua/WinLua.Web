@@ -32,7 +32,7 @@ button:disabled{cursor:wait;opacity:.6}
 .primary{background:var(--action);color:white;font-size:.91rem;font-weight:580;padding:.75rem 1rem;box-shadow:0 3px 8px #39217e19}
 .primary:hover{filter:brightness(1.08)}
 .quiet{color:var(--sub);padding:.53rem;font-size:.875rem}
-.quiet:hover,.themes button:hover,.chat-link:hover{background:var(--line);color:var(--text)}
+.quiet:hover,.themes button:hover,:is(.chat-link, #chat-list button):hover{background:var(--line);color:var(--text)}
 .themes{position:fixed;z-index:3;top:1.08rem;right:1.5rem;padding:3px;border-radius:2rem;display:flex;align-items:center;border:1px solid var(--line);background:var(--rail)}
 .themes button{border-radius:2rem;width:2.1rem;height:1.82rem;color:var(--dim)}
 .themes .icon{width:1rem;height:1rem}
@@ -43,10 +43,10 @@ button:disabled{cursor:wait;opacity:.6}
 #new-chat{height:2.7rem}
 .side-heading{margin:2rem .72rem .7rem;color:var(--dim);font-size:.71rem;font-weight:660;letter-spacing:.09em;text-transform:uppercase}
 #chat-list{flex:1;overflow:auto}
-.chat-link{display:flex;width:100%;justify-content:start;gap:.72rem;padding:.68rem .7rem;margin-bottom:.16rem;font-size:.86rem;color:var(--sub)}
-.chat-link .icon{width:1.02rem;color:var(--dim)}
-.chat-link span,.account-name strong,#chat-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.chat-link[aria-current=true]{background:var(--wash);color:var(--primary)}
+:is(.chat-link, #chat-list button){display:flex;width:100%;justify-content:start;gap:.72rem;padding:.68rem .7rem;margin-bottom:.16rem;font-size:.86rem;color:var(--sub)}
+:is(.chat-link, #chat-list button) .icon{width:1.02rem;color:var(--dim)}
+:is(.chat-link, #chat-list button) span,.account-name strong,#chat-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:is(.chat-link, #chat-list button)[aria-current=true]{background:var(--wash);color:var(--primary)}
 .account{display:flex;align-items:center;gap:.7rem;margin-top:1rem;border-top:1px solid var(--line);padding:1rem .4rem .16rem}
 .avatar,.message-avatar{display:grid;place-items:center;width:2.25rem;height:2.25rem;border-radius:50%;background:var(--wash);font-weight:600;color:var(--primary)}
 .account-name{min-width:0;flex:1;display:grid;font-size:.89rem}
@@ -56,6 +56,9 @@ button:disabled{cursor:wait;opacity:.6}
 .topbar{display:flex;align-items:center;gap:1rem;min-height:4.5rem;padding:0 9rem 0 1.7rem;border-bottom:1px solid var(--line)}
 .model{display:flex;align-items:center;gap:.55rem;white-space:nowrap}
 .model strong{font-size:.87rem;font-weight:580}
+#studio-actions,#model-picker{display:flex;align-items:center;gap:.6rem;font-size:.85rem}
+#chat-model{max-width:100%;font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:.4rem;padding:.24rem .4rem}
+#studio-jobs{color:var(--primary);padding:.25rem}
 .dot{width:.48rem;height:.48rem;border-radius:50%;background:#29bc96;box-shadow:0 0 0 4px #27bc9618}
 #chat-title{font-size:.88rem;font-weight:420;color:var(--sub);border-left:1px solid var(--line);padding-left:1rem;line-height:1.25rem}
 .delete{margin-left:auto}
@@ -131,6 +134,9 @@ button:disabled{cursor:wait;opacity:.6}
   .empty p{font-size:.89rem}
   .starters{gap:.56rem;margin-top:1.55rem}
   .composer-wrap{padding-bottom:calc(.85rem + env(safe-area-inset-bottom))}
+  .topbar:has(#studio-actions:not([hidden])){display:grid;grid-template-columns:auto minmax(0,1fr) auto 7rem;grid-template-rows:minmax(2.75rem,auto) auto;padding:.5rem .7rem}
+  .topbar:has(#studio-actions:not([hidden])) #delete-chat{grid-column:3}
+  #studio-actions{grid-row:2;grid-column:1 / -1}
 }
 @media(max-width:620px){
   :root{--edge:1rem}
@@ -147,3 +153,8 @@ button:disabled{cursor:wait;opacity:.6}
 }
 @media(max-height:680px){.empty>.orbit{display:none}.empty h2{margin-top:0}.starters{margin-top:1rem}}
 @media(prefers-reduced-motion:reduce){button{transition:none}}
+
+.studio-panel > h2{font-size:.71rem;font-weight:660;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:2rem .72rem .7rem}
+.studio-panel > p{margin:.5rem .72rem;color:var(--sub);font-size:.86rem}
+#trial-links{padding:.7rem;font-size:.78rem}
+#trial-links a{color:var(--primary)}

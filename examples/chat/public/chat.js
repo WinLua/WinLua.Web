@@ -51,6 +51,17 @@ const icon = name => {
     return svg;
 };
 let session = null, current = null, active = null, navigation = 0, chats = [];
+const modelPicker = byId("chat-model");
+let currentModel = null, modelSave = null;
+const sidebarMode = byId("sidebar-mode")?.textContent.trim() || "baseline";
+const initialSession = byId("sidebar-session")?.textContent.trim();
+if (byId("sidebar-session")) byId("sidebar-session").textContent = "";
+let listGeneration = 0, signingOut = false;
+const htmxClient = sidebarMode === "htmx" ? window.htmx : null;
+if (htmxClient) Object.assign(htmxClient.config, {
+    allowEval: false, allowScriptTags: false, includeIndicatorStyles: false,
+    historyEnabled: false, historyCacheSize: 0, selfRequestsOnly: true, refreshOnHistoryMiss: false
+});
 const encoder = new TextEncoder();
 const notice = text => { byId("notice").textContent = text || ""; };
 const chatPath = id => "/api/chats/" + encodeURIComponent(id);
@@ -70,9 +81,17 @@ async function api(path, options = {}) {
 const post = (path, data = {}) => api(path, {method: "POST", body: new URLSearchParams(data)});
 function showLogin(message = "") {
     drawer(false);
-    session = null; current = null; chats = []; navigation++;
+    session = null; current = null; chats = []; navigation++; listGeneration++;
+    currentModel = null;
+    modelSave = null;
+    modelPicker.replaceChildren();
+    byId("studio-actions").hidden = true;
     byId("messages").replaceChildren();
+    byId("empty").hidden = false;
     byId("chat-list").replaceChildren();
+    for (const count of document.querySelectorAll("[data-chat-count]")) count.textContent = "0";
+    if (byId("trial-links")) byId("trial-links").hidden = true;
+    byId("avatar").textContent = "";
     byId("message").value = "";
     byId("account-name").textContent = "";
     byId("chat-title").textContent = "";
@@ -98,11 +117,45 @@ function showWorkspace(data) {
     byId("account-name").textContent = data.username;
     byId("avatar").textContent = data.username.slice(0, 1).toUpperCase();
     byId("mode").textContent = data.mode === "gguf" ? "Torch-N" : "Test mode";
+    const studio = data.mode === "studio";
+    byId("studio-actions").hidden = !studio;
+    if (studio) loadModels(data);
     byId("password").value = "";
     byId("login-error").textContent = "";
+    if (byId("trial-links")) byId("trial-links").hidden = false;
+}
+function selectChatModel() {
+    if (!current || !modelPicker.options.length) return;
+    if (currentModel) modelPicker.value = currentModel;
+    else modelPicker.selectedIndex = 0;
+}
+async function loadModels(owner) {
+    try {
+        const models = await (await api("/api/chats/models")).json();
+        if (owner !== session || signingOut) return;
+        modelPicker.replaceChildren(...models.map(model => {
+            const option = el("option", "", model);
+            option.value = model;
+            return option;
+        }));
+        selectChatModel();
+    } catch (error) {
+        if (owner === session && !signingOut) report(error);
+    }
 }
 function drawList() {
     const list = byId("chat-list");
+    if (sidebarMode !== "baseline") {
+        for (const button of list.querySelectorAll("[data-chat-id]")) {
+            if (button.dataset.chatId === current) button.setAttribute("aria-current", "true");
+            else button.removeAttribute("aria-current");
+        }
+        chats = Array.from(list.querySelectorAll("[data-chat-id]"), button => ({
+            id: button.dataset.chatId, title: button.querySelector("span").textContent
+        }));
+        for (const count of document.querySelectorAll("[data-chat-count]")) count.textContent = String(chats.length);
+        return;
+    }
     list.replaceChildren();
     if (!chats.length) list.append(el("p", "footnote", "No saved conversations yet."));
     for (const chat of chats) {
@@ -115,6 +168,7 @@ function drawList() {
     }
 }
 async function refreshList() {
+    if (sidebarMode !== "baseline") return refreshHtmlList();
     const owner = session;
     const list = await (await api("/api/chats")).json();
     if (owner !== session) return;
@@ -123,10 +177,81 @@ async function refreshList() {
     if (selected) byId("chat-title").textContent = selected.title;
     drawList();
 }
+async function refreshHtmlList() {
+    const owner = session, ticket = navigation, generation = ++listGeneration;
+    const list = byId("chat-list");
+    const valid = () => owner && !signingOut && owner === session && ticket === navigation && generation === listGeneration;
+    let focusId;
+    function beforeReplace() {
+        focusId = list.contains(document.activeElement) ? document.activeElement.dataset.chatId : null;
+    }
+    function afterReplace() {
+        drawList();
+        const selected = chats.find(chat => chat.id === current);
+        if (selected) byId("chat-title").textContent = selected.title;
+        if (focusId) {
+            const match = Array.from(list.querySelectorAll("[data-chat-id]"))
+                .find(button => button.dataset.chatId === focusId);
+            (match || byId("new-chat")).focus();
+        }
+    }
+    if (htmxClient) {
+        // Each request has its own source so overlapping refreshes can be rejected before swapping.
+        const source = el("button");
+        source.type = "button"; source.hidden = true;
+        document.body.append(source);
+        let xhr;
+        source.addEventListener("htmx:beforeRequest", event => { xhr = event.detail.xhr; });
+        const guard = event => {
+            if (event.detail.xhr !== xhr) return;
+            if (!valid()) event.preventDefault();
+            else beforeReplace();
+        };
+        const swapped = event => { if (event.detail.xhr === xhr && valid()) afterReplace(); };
+        list.addEventListener("htmx:beforeSwap", guard);
+        list.addEventListener("htmx:afterSwap", swapped);
+        try {
+            await htmxClient.ajax("GET", "/ui/chats", {source, target: list, swap: "innerHTML"});
+            if (valid() && xhr && xhr.status === 401) {
+                const error = new Error("Sign in required"); error.status = 401; throw error;
+            }
+            if (valid() && xhr && xhr.status >= 400) throw new Error("Could not refresh conversations.");
+        } catch (error) {
+            if (valid()) throw error;
+        } finally {
+            list.removeEventListener("htmx:beforeSwap", guard);
+            list.removeEventListener("htmx:afterSwap", swapped);
+            source.remove();
+        }
+    } else {
+        try {
+            const html = await (await api("/ui/chats")).text();
+            if (!valid()) return;
+            beforeReplace();
+            list.innerHTML = html;
+            afterReplace();
+        } catch (error) { if (valid()) throw error; }
+    }
+}
+if (sidebarMode !== "baseline") {
+    byId("chat-list").addEventListener("click", event => {
+        const button = event.target.closest("[data-chat-id]");
+        if (button && byId("chat-list").contains(button)) openChat(button.dataset.chatId).catch(report);
+    });
+    // A restored history entry may belong to a different session.
+    window.addEventListener("pagehide", () => {
+        listGeneration++; navigation++;
+        byId("chat-list").replaceChildren();
+        byId("messages").replaceChildren();
+        byId("workspace").hidden = true;
+    });
+    window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+}
 function setBusy(busy) {
     byId("send").hidden = busy;
-    byId("send").disabled = busy;
+    byId("send").disabled = busy || modelSave?.id === current;
     byId("stop").hidden = !busy;
+    modelPicker.disabled = busy || Boolean(modelSave);
 }
 function clearTranscript() {
     byId("messages").replaceChildren();
@@ -167,6 +292,9 @@ function retryButton(message, requestId, id, replay = false) {
 }
 function renderChat(chat) {
     current = chat.id;
+    currentModel = chat.model_alias || null;
+    selectChatModel();
+    setBusy(Boolean(active));
     byId("chat-title").textContent = chat.title || "New conversation";
     byId("delete-chat").hidden = false;
     clearTranscript();
@@ -223,6 +351,8 @@ async function newChat() {
     if (active) await stopGeneration();
     if (ticket !== navigation) return;
     current = null;
+    currentModel = null;
+    setBusy(Boolean(active));
     byId("chat-title").textContent = "New conversation";
     byId("delete-chat").hidden = true;
     clearTranscript();
@@ -231,7 +361,7 @@ async function newChat() {
     byId("message").focus();
 }
 async function sendMessage(message, requestId = crypto.randomUUID(), retry = false) {
-    if (active || !message.trim() || encoder.encode(message).length > 768) return;
+    if (active || signingOut || modelSave?.id === current || !message.trim() || encoder.encode(message).length > 768) return;
     const run = {controller: new AbortController(), requestId, id: current, ticket: ++navigation};
     active = run;
     setBusy(true);
@@ -239,13 +369,16 @@ async function sendMessage(message, requestId = crypto.randomUUID(), retry = fal
     let output;
     try {
         if (!run.id) {
-            const created = await (await post("/api/chats")).json();
+            const selected = session?.mode === "studio" && modelPicker.value;
+            const created = await (await post("/api/chats", selected ? {model: selected} : {})).json();
             run.id = created.id;
             if (run.controller.signal.aborted || run.ticket !== navigation) {
                 await api(chatPath(created.id), {method: "DELETE"});
                 return;
             }
             current = created.id;
+            currentModel = created.model_alias || null;
+            selectChatModel();
             byId("chat-title").textContent = created.title || "New conversation";
             byId("delete-chat").hidden = false;
             await refreshList();
@@ -307,6 +440,8 @@ byId("login-form").onsubmit = async event => {
     }
 };
 byId("logout").onclick = async () => {
+    signingOut = true;
+    listGeneration++; navigation++;
     try {
         if (active) await stopGeneration();
         await post("/api/logout");
@@ -316,8 +451,33 @@ byId("logout").onclick = async () => {
         updateCount();
         showLogin();
     } catch (error) { report(error); }
+    finally { signingOut = false; }
 };
 byId("new-chat").onclick = () => newChat().catch(report);
+modelPicker.onchange = async () => {
+    if (!current || !session || signingOut || active || modelSave) return;
+    const save = {id: current, owner: session, navigation};
+    modelSave = save;
+    setBusy(false);
+    const isCurrent = () => save.owner === session && !signingOut && save.navigation === navigation && save.id === current;
+    try {
+        const result = await (await post(chatPath(save.id) + "/model", {model: modelPicker.value})).json();
+        if (isCurrent()) {
+            currentModel = result.model_alias;
+            selectChatModel();
+        }
+    } catch (error) {
+        if (isCurrent()) {
+            selectChatModel();
+            report(error);
+        }
+    } finally {
+        if (modelSave === save) {
+            modelSave = null;
+            setBusy(Boolean(active));
+        }
+    }
+};
 byId("stop").onclick = () => stopGeneration();
 byId("delete-chat").onclick = async () => {
     const id = current;
@@ -352,7 +512,11 @@ byId("compose").onsubmit = event => {
     try {
         const data = await (await api("/api/session")).json();
         showWorkspace(data);
-        await refreshList();
+        if (sidebarMode !== "baseline" && initialSession === data.csrf) drawList();
+        else {
+            if (sidebarMode !== "baseline") byId("chat-list").replaceChildren();
+            await refreshList();
+        }
         if (chats.length) await openChat(chats[0].id); else await newChat();
     } catch (error) {
         if (error.status === 401) showLogin();

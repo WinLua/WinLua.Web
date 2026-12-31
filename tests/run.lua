@@ -1,3 +1,4 @@
-for _,suite in ipairs({"router","readme","views","sqlite","auth","store","openai"}) do
+for _,suite in ipairs({"router","readme","views","sqlite","auth","store","openai","remote","fragments",
+    "studio_registry","studio_jobs","studio_routing"}) do
     dofile("tests/"..suite..".lua")
 end

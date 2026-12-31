@@ -49,7 +49,7 @@ local function split_text(bytes, final)
     return table.concat(out), bytes
 end
 
-local function respond(ctx, engine, request, tools, ticket, prompt_tokens, limit)
+local function respond(ctx, engine, request, tools, ticket, prompt_tokens, limit, meter)
     ctx:defer(function() ticket:close() end)
     local subscription = engine.subscribe and engine.subscribe(ticket)
     if subscription then ctx:defer(function() subscription:close() end) end
@@ -68,6 +68,7 @@ local function respond(ctx, engine, request, tools, ticket, prompt_tokens, limit
         if ctx:write("data: [DONE]\n\n") then return ctx:finish() end
     end
     local function failure(code)
+        if meter then meter.outcome = "failed" end
         if not stream then return problem(ctx, 500, "Generation failed.", code) end
         if event({error = {message = "Generation failed.", type = "server_error", code = code}}) then return done() end
     end
@@ -85,6 +86,7 @@ local function respond(ctx, engine, request, tools, ticket, prompt_tokens, limit
         if not valid then return failure("invalid_tool_output") end
     end
     local parts, pending, generated = {}, "", 0
+    if meter then ctx:defer(function() meter.output_tokens = generated end) end
     local emitted = 0
     local started = engine.clock()
     local heartbeat, deadline = started + 2, started + engine.deadline
@@ -169,20 +171,39 @@ local function respond(ctx, engine, request, tools, ticket, prompt_tokens, limit
     return done()
 end
 
-function M.mount(app, engine)
+function M.mount(app, engine, access)
+    local function protected(handler)
+        if not access then return handler end
+        return function(ctx)
+            local principal = access.authenticate(ctx)
+            if not principal then
+                return problem(ctx, 401, "A valid API key is required.", "invalid_api_key",
+                    {["www-authenticate"] = "Bearer"})
+            end
+            return handler(ctx, principal)
+        end
+    end
     app:get("/health", function(ctx) return ctx:json({status = "ok"}) end)
-    app:get("/v1/models", function(ctx)
-        return ctx:json({object = "list", data = {{id = engine.model, object = "model",
-            created = 0, owned_by = "winlua"}}})
-    end)
-    app:post("/v1/chat/completions", function(ctx)
+    app:get("/v1/models", protected(function(ctx)
+        local data = json.array()
+        for _, id in ipairs(engine.models or {engine.model}) do
+            data[#data+1] = {id=id,object="model",created=0,owned_by="winlua"}
+        end
+        return ctx:json({object = "list", data = data})
+    end))
+    app:post("/v1/chat/completions", protected(function(ctx, principal)
         local mime = (ctx.request.headers["content-type"] or ""):match("^%s*([^;%s]+)")
         if not mime or mime:lower() ~= "application/json" then
             return problem(ctx, 415, "Send an application/json request.", "invalid_content_type")
         end
         local ok, request = pcall(json.decode, ctx.request.body)
         if not ok or not object(request) then return problem(ctx, 400, "Invalid JSON object.", "invalid_json") end
-        if request.model ~= engine.model then return problem(ctx, 404, "Unknown model.", "model_not_found") end
+        local engine = engine
+        if engine.select_model then
+            local ok, selected = pcall(engine.select_model, request.model)
+            if not ok or not selected then return problem(ctx, 404, "Unknown model.", "model_not_found") end
+            engine = selected
+        elseif request.model ~= engine.model then return problem(ctx, 404, "Unknown model.", "model_not_found") end
         if not normalize(request.messages) then return problem(ctx, 400, "Expected text messages.", "invalid_messages") end
         if request.stream ~= nil and type(request.stream) ~= "boolean" then
             return problem(ctx, 400, "stream must be a boolean.", "invalid_stream")
@@ -206,20 +227,43 @@ function M.mount(app, engine)
                 end
             end
         end
-        local prepared, prompt = pcall(engine.prepare, request.messages, tools)
+        local prepared, prompt
+        if engine.submit_messages then prepared, prompt = true, request.messages
+        else prepared, prompt = pcall(engine.prepare, request.messages, tools) end
         if not prepared then
             return problem(ctx, 400, "Messages or tool definitions are invalid for this model.", "invalid_prompt")
         end
-        local opened, ticket, prompt_tokens = pcall(engine.submit, prompt, limit)
+        local meter
+        if access then
+            meter = access.begin(ctx, principal, engine.model, engine.trace)
+            if not meter then
+                return problem(ctx, 429, "Concurrent generation limit reached.", "concurrency_limit",
+                    {["retry-after"] = "1"})
+            end
+        end
+        local opened, ticket, prompt_tokens = pcall(engine.submit_messages or engine.submit, prompt, limit)
         if not opened then
             if tostring(ticket):find("context", 1, true) then
+                if meter then meter.outcome = "rejected" end
                 return problem(ctx, 400, "The prompt and reply exceed the model context.", "context_length_exceeded")
             end
             return problem(ctx, 500, "Could not start generation.", "generation_failed")
         end
-        if not ticket then return problem(ctx, 503, "Generation queue is full.", "model_busy", {["retry-after"] = "1"}) end
-        return respond(ctx, engine, request, tools, ticket, prompt_tokens, limit)
-    end)
+        if not ticket then
+            if meter then meter.outcome = "rejected" end
+            return problem(ctx, 503, "Generation queue is full.", "model_busy", {["retry-after"] = "1"})
+        end
+        prompt_tokens = prompt_tokens or 0
+        if not meter then return respond(ctx, engine, request, tools, ticket, prompt_tokens, limit) end
+        meter.prompt_tokens, meter.output_tokens, meter.outcome = prompt_tokens, 0, "complete"
+        local responded, result = pcall(respond, ctx, engine, request, tools, ticket, prompt_tokens, limit, meter)
+        if not responded then
+            meter.outcome = "failed"
+            error(result, 0)
+        end
+        if meter.outcome == "complete" and not result then meter.outcome = "disconnected" end
+        return result
+    end))
 end
 
 return M

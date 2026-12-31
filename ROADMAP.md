@@ -168,11 +168,12 @@ and a second WinLua project can use the tooling without importing WinLua.Web.
 These milestones extend W3 and W8. W10 and W11 retain their existing
 release priorities. See the [architecture proposal](docs/WEB-ARCHITECTURE.md)
 for the sidebar example and [session prompt](docs/IMPLEMENTATION-PROMPT.md)
-for the division of work. All milestones below are open.
+for the division of work. See the [local trial results](docs/VALIDATION.md#interactive-sidebar-trial)
+for the W20–W22 and W27 checks.
 
 ### First trial
 
-- [ ] **W20 · Lua Pages 2 foundations** (W3, R03). Preserve Lua blocks,
+- [x] **W20 · Lua Pages 2 foundations** (W3, R03). Preserve Lua blocks,
   escaped text, parameterized includes and cached compilation. Map errors
   to the original view and line. Define a narrow way to bind a validated
   conversation ID in a quoted data attribute.
@@ -180,7 +181,7 @@ for the division of work. All milestones below are open.
   alone and inside a page, two users share no data, and tests cover UTF-8,
   quotes, invalid IDs, unsupported contexts, include cycles and errors in
   nested views. Client errors reveal no template source.
-- [ ] **W21 · HTML fragments and optional HTMX** (W3, W4, W7, R11).
+- [x] **W21 · HTML fragments and optional HTMX** (W3, W4, W7, R11).
   Compare ordinary Fetch and HTMX using the same authenticated HTML
   fragment. Use existing render calls where possible. Review the asset,
   license, version, notices and inventory impact before adoption.
@@ -188,7 +189,7 @@ for the division of work. All milestones below are open.
   example works under the existing CSP, private HTML stays out of history
   snapshots, and tests cover session expiry, ownership, unchanged CSRF
   enforcement and failed or late requests. No JSON endpoint changes format.
-- [ ] **W22 · Studio sidebar trial** (W8, W20, W21, R09–R10).
+- [x] **W22 · Studio sidebar trial** (W8, W20, W21, R09–R10).
   Compare the opt-in sidebar with the existing vanilla JavaScript client
   using the same dataset and deterministic model.
   **Done when** both paths pass empty history, initial reopen, create,
@@ -212,16 +213,16 @@ Depends on W3 and R03. Coordinate with W20 for diagnostics and W22 for
 the Studio example. The [function examples](docs/WEB-ARCHITECTURE.md#functional-lua-components)
 use existing Lua Pages syntax and can be tested independently of HTMX.
 
-- [ ] **W27.1 · Compatibility.** Test local functions containing markup,
+- [x] **W27.1 · Compatibility.** Test local functions containing markup,
   repeated calls in a loop and functions returning HTML strings. Verify
   escaped text and deliberate raw output with separate expected results.
-- [ ] **W27.2 · Composition.** Exercise nested callbacks, required body
+- [x] **W27.2 · Composition.** Exercise nested callbacks, required body
   slots, optional named headings and default content. Check output order,
   missing required inputs and diagnostics for errors inside callbacks.
-- [ ] **W27.3 · Reusable library.** Register trusted component views and
+- [x] **W27.3 · Reusable library.** Register trusted component views and
   document explicit inputs and slot contracts. Reuse a panel in two Studio
   views. Check that independent renders never share callbacks or user data.
-- [ ] **W27.4 · Integration.** Render a component in a full page and as an
+- [x] **W27.4 · Integration.** Render a component in a full page and as an
   authenticated fragment. Compare the component markup with identical
   data. Test empty lists, UTF-8 and HTML-like titles. Confirm that dynamic
   text is escaped exactly once and the existing JSON routes still work.

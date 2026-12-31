@@ -1,0 +1,13 @@
+{$WINLUA_CHAT_SITE} {
+    reverse_proxy 127.0.0.1:{$WINLUA_UPSTREAM_PORT}
+}
+
+{$WINLUA_API_SITE} {
+    @openai path /v1/models /v1/chat/completions
+    handle @openai {
+        reverse_proxy 127.0.0.1:{$WINLUA_UPSTREAM_PORT}
+    }
+    handle {
+        respond 404
+    }
+}

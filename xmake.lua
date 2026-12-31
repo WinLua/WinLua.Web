@@ -1,4 +1,5 @@
 set_project("WinLua.Web")
+set_version("0.1.0-preview.1")
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
 
@@ -36,6 +37,11 @@ for name, script in pairs({
     site = "examples/site/server.lua",
     chat = "examples/chat/server.lua",
     account = "examples/chat/account.lua",
+    remote = "examples/remote/server.lua",
+    api_keys = "examples/remote/keys.lua",
+    studio = "examples/studio/server.lua",
+    studio_model = "examples/studio/model_service_server.lua",
+    studio_client = "examples/studio/client.lua",
     checks = "tests/run.lua"
 }) do
     target(name)
@@ -47,7 +53,7 @@ for name, script in pairs({
             local args = {"bootstrap.lua", script}
             table.join2(args, option.get("arguments") or {})
             local runtime = os.getenv("WEB_LUA") or "lua"
-            if target:name() == "chat" and args[3] == "gguf" then
+            if target:name() == "remote" or (target:name() == "chat" and args[3] == "gguf") then
                 runtime = assert(os.getenv("WEB_THLUA"), "Set WEB_THLUA to the Torch-N executable")
             end
             os.execv(runtime, args, {curdir = os.projectdir()})

@@ -86,3 +86,82 @@ From a worker with benchmark-storage credentials, read the index with
 aws --endpoint-url https://nyc3.digitaloceanspaces.com s3 cp \
   s3://winlua-torch-n-test-data/torch-n/0.9.0-rc1/openai-serving/qwen-tool-streaming-index-4efa9f38a7941e8a9ce31c28e08515f0f056e81894c9fb3f0d8e2a8d560bebb1.md -
 ```
+
+## Interactive sidebar trial
+
+Local macOS ARM64 verification used WinLua4 Lua 5.5.1, the staged lua-http
+and cqueues-n dependencies, and the deterministic chat service. The
+[Studio trial guide](STUDIO-SIDEBAR.md), [Lua Pages guide](LUA-PAGES.md) and
+[fragment contract](HTML-FRAGMENTS.md) document the implementation.
+
+- The untouched baseline and integrated `xmake run checks` runs passed.
+  The integrated suite covered typed conversation IDs, source diagnostics,
+  callback order and isolation, full-page/fragment parity, owner isolation,
+  revocation and expiry during list lookup, and unchanged JSON and CSRF.
+- The minimal site served health during an active stream. Its page used
+  only the core server path even with the Studio opt-in flag set.
+- The Chrome suite covered the default client and both trial modes. Trial
+  checks covered an empty initial page, restoration without duplicate list
+  requests, UTF-8 and HTML-like titles, create, select, delete, focus,
+  streaming, Stop, retry, independent cancellation, failed refresh, delayed
+  logout responses and fallback when the HTMX script failed to load.
+
+Each cold observation used a fresh browser context and the same saved
+conversations. Totals include the restored page and its API and asset
+responses, using the browser's `transferSize`. All three modes use the
+same application JavaScript file in the integrated trial. Each warm median
+is from 15 sequential refreshes and includes local browser scheduling.
+
+| Mode | Cold requests | Cold transfer | Requests per warm refresh | Warm median |
+| --- | ---: | ---: | ---: | ---: |
+| Default JSON | 6 | 40,697 B | 1 | 1 ms |
+| Fetch HTML | 5 | 40,805 B | 1 | 1 ms |
+| HTMX HTML | 6 | 93,349 B | 1 | 2 ms |
+
+The full-page include removed the initial list GET in both HTML modes.
+HTMX added a 52,182-byte script plus HTTP overhead. The shared browser
+implementation grew from 361 to 464 lines for the trial. Its new code
+handles session and navigation checks, focus restoration, fallback, and
+HTMX swap events. The local latency measurements have millisecond
+resolution and do not establish production performance or throughput.
+This run qualified the deterministic local service and staging of the
+optional asset. Real-model, reverse-proxy and release-package qualification
+remain separate, as does reconciliation with the Track 2 Studio fixture.
+
+Keep the Lua Pages components and shared fragment. Use Fetch HTML as the
+first opt-in option and retain HTMX for further evaluation. Keep the default
+client as the release baseline pending an adoption decision.
+
+## Combined Studio and Web verification
+
+The rebuilt Web candidate runs the fixture and durable Studio profiles with
+its Lua Pages renderer and optional sidebar. The model picker follows the
+opened conversation and authenticated changes. The HTML sidebar keeps its
+ID and title contract. See [Studio setup](STUDIO.md) for the profile and
+model import commands.
+
+- The WinLua4 suite passed with the Pages, fragments, Studio registry,
+  jobs and routing checks. The separate native bundle and durable adapter
+  checks passed, including retry over a SQLite reopen and account isolation.
+- The guarded schema upgrade preserved conversation history from v3 to v4.
+  Model selection and turn provenance persisted across a database reopen.
+- Chrome passed the default, Fetch and HTMX sidebars with the rebuilt chat
+  lifecycle. In Studio it verified the model picker, Jobs link, saved history,
+  stale model responses after navigation and logout, and a 390 px viewport.
+- The site-only listener served health during an active stream. The Studio
+  fixture passed promotion, reconnect, CPU prediction during two streams,
+  CNN outbox retrieval and coding-stream provenance.
+- The independent durable CPU run executed the real native SVM, recovered
+  after two controller restarts, and published one completion. All six
+  labels and scores matched the native baseline. The maximum score
+  difference against scikit-learn was `5.843460049170801e-9`.
+
+| Sidebar mode | Cold requests | Cold transfer | Warm median |
+| --- | ---: | ---: | ---: |
+| Default JSON | 6 | 43,802 B | 1 ms |
+| Fetch HTML | 5 | 43,910 B | 1 ms |
+| HTMX HTML | 6 | 96,454 B | 1 ms |
+
+Each mode used one request per warm refresh over 15 samples on loopback.
+Cold observations used fresh Chrome contexts and the same saved
+conversations. The measurement harness used the deterministic chat profile.
